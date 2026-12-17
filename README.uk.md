@@ -30,7 +30,7 @@
 
 ## Встановлення
 
-1. Завантаж **PC-Class-Setup.exe** з розділу [Releases](https://github.com/whyuxavier/pc-transfer/releases).
+1. Завантаж **PC-Class-Setup.exe** з розділу [Releases](https://github.com/whyuxavier/pc-class/releases).
 2. Запусти його на кожному комп'ютері. Права адміністратора не потрібні.
 3. Відкрий PC Class з робочого стола або меню «Пуск».
 

@@ -30,7 +30,7 @@ Dawniej PC-Transfer. Mała aplikacja dla Windows, która pokazuje ekrany kompute
 
 ## Instalacja
 
-1. Pobierz **PC-Class-Setup.exe** ze strony [Releases](https://github.com/whyuxavier/pc-transfer/releases).
+1. Pobierz **PC-Class-Setup.exe** ze strony [Releases](https://github.com/whyuxavier/pc-class/releases).
 2. Uruchom go na każdym komputerze. Prawa administratora nie są potrzebne.
 3. Otwórz **PC Class** z pulpitu lub menu Start.
 

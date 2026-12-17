@@ -1254,9 +1254,9 @@ def discover(timeout=1.5, message=DISCOVER_MSG, port=UDP_PORT, sweep=False, near
 
 # ---------------------------------------------------------------- оновлення
 
-REPO_URL = "https://github.com/whyuxavier/pc-transfer"
+REPO_URL = "https://github.com/whyuxavier/pc-class"
 AUTHOR_URL = "https://github.com/whyuxavier"
-LATEST_API = "https://api.github.com/repos/whyuxavier/pc-transfer/releases/latest"
+LATEST_API = "https://api.github.com/repos/whyuxavier/pc-class/releases/latest"
 
 
 def parse_version(text):

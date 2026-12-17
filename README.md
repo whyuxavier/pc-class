@@ -30,7 +30,7 @@ Formerly PC-Transfer. A small Windows app that shows the screens of classroom PC
 
 ## Installation
 
-1. Download **PC-Class-Setup.exe** from [Releases](https://github.com/whyuxavier/pc-transfer/releases).
+1. Download **PC-Class-Setup.exe** from [Releases](https://github.com/whyuxavier/pc-class/releases).
 2. Run it on every computer. No administrator rights are required.
 3. Open **PC Class** from the desktop or the Start menu.
 
