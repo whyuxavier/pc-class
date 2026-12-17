@@ -43,7 +43,7 @@ Aby odinstalować, użyj Ustawienia → Aplikacje → PC Class.
 Wymagany jest [Python 3.9+](https://www.python.org/downloads/) z zaznaczoną opcją **Add Python to PATH**. Bez dodatkowych pakietów działa tylko przesyłanie plików:
 
 ```
-pip install sv-ttk pillow cryptography
+pip install sv-ttk pillow cryptography pystray
 python pc_transfer.py
 ```
 
@@ -100,6 +100,7 @@ Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pr
 - Gdy nauczyciel patrzy, uczeń widzi napis „Nauczyciel widzi ekran”. Poinformuj uczniów i rodziców, że w pracowni działa taki program.
 - Sterować można tylko z komputera, na którym utworzono szablon: klucz nauczyciela jest w `%APPDATA%\PcTransfer\teacher.key` i nie trafia na pendrive. Nie udostępniaj tego pliku. Jeśli zginie, utwórz nowy szablon i zainstaluj go na wszystkich komputerach.
 - Ekrany i polecenia są szyfrowane. Pliki są przesyłane bez szyfrowania.
+- Uczeń nie zamknie programu bez kodu PIN, ale może zakończyć go w Menedżerze zadań. Komputer zniknie wtedy z „Pracowni”.
 - Blokada pomaga zwrócić uwagę, ale nie jest zabezpieczeniem: Ctrl+Alt+Del działa. Po utracie połączenia ekran odblokuje się sam po około 10–40 sekundach.
 
 ## Ustawienia
@@ -111,7 +112,7 @@ Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pr
 | Folder na odebrane pliki | Gdzie zapisywane są pliki z zwykłego przesyłania |
 | Grupowy kod PIN | Stały kod, z którym komputer odbiera pliki. Domyślny to `1234`. Jeśli pole jest puste, za każdym razem pokazywany jest losowy kod |
 | Chroń ustawienia tym kodem PIN | Ustawienia można zmienić dopiero po wpisaniu kodu PIN, a na ekranie Odbierz kod jest ukryty |
-| Uruchamiaj odbiór razem z Windows | Aplikacja startuje zminimalizowana i czeka na pliki |
+| Uruchamiaj odbiór razem z Windows | Program startuje w tle i czeka na pliki. Krzyżyk chowa okno do ikony obok zegara, a „Zakończ” w menu ikony zamyka program (przy ochronie po podaniu kodu PIN) |
 
 Ustawienia są zapisywane w `%APPDATA%\PcTransfer\settings.json`.
 

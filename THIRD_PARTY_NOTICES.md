@@ -6,7 +6,7 @@ The app uses icons from [Lucide](https://lucide.dev) (lucide-static 1.85.0), pre
 
 ## Libraries
 
-The installed app bundles [Sun Valley ttk theme](https://github.com/rdbende/Sun-Valley-ttk-theme) (MIT), [Pillow](https://python-pillow.org) (MIT-CMU), [cryptography](https://cryptography.io) (Apache-2.0 or BSD-3-Clause) and Python (PSF License).
+The installed app bundles [Sun Valley ttk theme](https://github.com/rdbende/Sun-Valley-ttk-theme) (MIT), [Pillow](https://python-pillow.org) (MIT-CMU), [cryptography](https://cryptography.io) (Apache-2.0 or BSD-3-Clause), [pystray](https://github.com/moses-palmer/pystray) (LGPL-3.0) and Python (PSF License).
 
 ## Lucide license
 

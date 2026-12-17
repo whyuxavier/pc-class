@@ -43,7 +43,7 @@ To uninstall, use Settings → Apps → PC Class.
 Requires [Python 3.9+](https://www.python.org/downloads/) with **Add Python to PATH** checked. Without extra packages only file transfer works:
 
 ```
-pip install sv-ttk pillow cryptography
+pip install sv-ttk pillow cryptography pystray
 python pc_transfer.py
 ```
 
@@ -100,6 +100,7 @@ To make PCs appear here, install a [template](#classroom-template) with **Files 
 - While the teacher is watching, the student sees a "The teacher can see this screen" label. Let students and parents know that the classroom uses such a program.
 - Only the PC where the template was created can control the others: the teacher's key is stored in `%APPDATA%\PcTransfer\teacher.key` and is never copied to the USB drive. Do not share this file. If it is lost, create a new template and install it on all PCs.
 - Screens and commands are encrypted. Files are transferred without encryption.
+- A student cannot quit the app without the PIN but can end it in Task Manager. The PC then goes offline in Classroom.
 - Locking helps get attention but is not a security barrier: Ctrl+Alt+Del works. If the connection to the laptop is lost, the screen unlocks by itself in about 10–40 seconds.
 
 ## Settings
@@ -111,7 +112,7 @@ To make PCs appear here, install a [template](#classroom-template) with **Files 
 | Folder for received files | Where files from a regular transfer are saved |
 | Group PIN | A fixed code the PC accepts files with. The default is `1234`. If empty, a random code is shown each time |
 | Protect settings with this PIN | Settings can be changed only after entering the PIN, and the code is hidden on the Receive screen |
-| Start receiving with Windows | The app starts minimized and waits for files |
+| Start receiving with Windows | The app starts in the background and waits for files. The close button hides the window to an icon near the clock; “Quit” in the icon menu closes the app (after the PIN if protected) |
 
 Settings are stored in `%APPDATA%\PcTransfer\settings.json`.
 

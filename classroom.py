@@ -367,6 +367,7 @@ class Remote(threading.Thread):
         self.jobs = queue.Queue()
         self.stopped = threading.Event()
         self.wake = threading.Event()
+        self.again = threading.Event()
 
     def set_view(self, view):
         if view != self.view:
@@ -379,9 +380,14 @@ class Remote(threading.Thread):
         self.jobs.put(dict(args, cmd=cmd))
         self.wake.set()
 
+    def retry(self):
+        """ПК щойно озвався — під'єднатися без паузи."""
+        self.again.set()
+
     def close(self):
         self.stopped.set()
         self.wake.set()
+        self.again.set()
 
     def run(self):
         while not self.stopped.is_set():
@@ -408,7 +414,8 @@ class Remote(threading.Thread):
                 job = self.jobs.get_nowait()
                 self.ui("result", self.host, job=job, error="row_offline")
             self.wake.clear()
-            self.stopped.wait(4)
+            self.again.wait(4)
+            self.again.clear()
 
     def _serve(self, channel):
         have, last, last_view = "", 0.0, None

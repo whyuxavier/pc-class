@@ -1,4 +1,5 @@
 """Перевіряє ПК після install.bat: налаштування, автозапуск, брандмауер і прийом файлів."""
+import ctypes
 import io
 import os
 import subprocess
@@ -34,6 +35,10 @@ rule = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule",
                        f"name=PcTransfer {os.environ['USERNAME']}", "verbose"], capture_output=True, text=True)
 print(rule.stdout)
 assert command.split('"')[1].lower() in rule.stdout.lower()
+
+blocked = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=pc-transfer.exe"],
+                         capture_output=True, text=True)
+assert blocked.returncode, "лишилося правило, яке блокує програму"
 
 src = Path("lesson.txt")
 src.write_text("hello", encoding="utf-8")
@@ -115,6 +120,44 @@ print("lock ok")
 remote.close()
 found = app.discover(1.5, classroom.FIND_MSG, classroom.PORT)
 print("found", found)
+
+
+# робота у фоні: вікно сховане, другий запуск його показує, хрестик ховає знову
+def window():
+    """→ (вікно, чи видиме) програми PC Class."""
+    user, result = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def look(hwnd, _):
+        title, cls = ctypes.create_unicode_buffer(99), ctypes.create_unicode_buffer(99)
+        user.GetWindowTextW(ctypes.c_void_p(hwnd), title, 99)
+        user.GetClassNameW(ctypes.c_void_p(hwnd), cls, 99)
+        if title.value == "PC Class" and cls.value == "TkTopLevel":
+            result.append((hwnd, bool(user.IsWindowVisible(ctypes.c_void_p(hwnd)))))
+        return True
+    user.EnumWindows(look, None)
+    return result
+
+
+def expect(visible):
+    for _ in range(40):
+        state = window()
+        if len(state) == 1 and state[0][1] == visible:
+            return state[0][0]
+        time.sleep(0.5)
+    raise AssertionError((visible, window()))
+
+
+exe = command.split('"')[1]
+expect(False)
+subprocess.run([exe], timeout=60)  # другий запуск одразу завершується
+hwnd = expect(True)
+print("shown")
+ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)  # хрестик
+expect(False)
+assert send("2468")[0] == "ok", "у фоні файли приймаються"
+print("tray ok")
+
 links = [p.name for p in Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs").glob("PC Class*")]
 assert links, "немає ярлика"
 print("OK")

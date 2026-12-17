@@ -3,11 +3,11 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo [1/3] Installing PyInstaller...
-python -m pip install --upgrade pyinstaller sv-ttk pillow cryptography
+python -m pip install --upgrade pyinstaller sv-ttk pillow cryptography pystray
 if errorlevel 1 goto nopython
 
 echo [2/3] Building pc-transfer.exe...
-python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." --collect-data sv_ttk pc_transfer.py
+python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." --collect-data sv_ttk --hidden-import pystray._win32 pc_transfer.py
 if errorlevel 1 goto fail
 rmdir /s /q build 2>nul
 del /q pc-transfer.spec 2>nul

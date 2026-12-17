@@ -42,7 +42,7 @@ try:
 except ImportError:  # без Pillow і cryptography працює лише передача файлів
     classroom = None
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 DEFAULT_CODE = "1234"  # код, який діє, доки вчитель не встановить свій
 TCP_PORT = 50505
 UDP_PORT = 50506
@@ -114,6 +114,10 @@ STRINGS = {
     # інтерфейс
     "app_name": ("PC Class", "PC Class"),
     "mode_files": ("Файли", "Files"),
+    "tray_open": ("Відкрити", "Open"),
+    "tray_quit": ("Вийти", "Quit"),
+    "tray_hint": ("Програма працює у фоні. Значок — біля годинника.",
+                  "The app keeps running in the background. Its icon is near the clock."),
     "mode_class": ("Кабінет", "Classroom"),
     "class_empty": ("Комп'ютерів поки немає. Встановіть на них шаблон із керуванням.",
                     "No computers yet. Install a template with control on them."),
@@ -430,6 +434,9 @@ POLISH = {
     "btn_update": "Aktualizuj",
     "downloading": "Pobieranie aktualizacji… {pct}%",
     "mode_files": "Pliki",
+    "tray_open": "Otwórz",
+    "tray_quit": "Zakończ",
+    "tray_hint": "Program działa w tle. Ikona jest obok zegara.",
     "mode_class": "Pracownia",
     "class_empty": "Nie ma jeszcze komputerów. Zainstaluj na nich szablon ze sterowaniem.",
     "class_make_kit": "Utwórz szablon…",
@@ -1171,30 +1178,62 @@ class ReceiverServer:
                     pass
 
 
-def discover(timeout=1.5, message=DISCOVER_MSG, port=UDP_PORT):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.settimeout(0.25)
-    targets = {"255.255.255.255"}
-    ip = local_ip()
-    if not ip.startswith("127."):
-        targets.add(ip.rsplit(".", 1)[0] + ".255")
-    for t in targets:
+def local_ips():
+    """Адреси всіх мережевих карт цього ПК."""
+    try:
+        ips = set(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        ips = set()
+    ips.add(local_ip())
+    return sorted(ip for ip in ips if not ip.startswith("127."))
+
+
+def discover(timeout=1.5, message=DISCOVER_MSG, port=UDP_PORT, sweep=False, near=()):
+    """Шукає ПК у мережі через усі мережеві карти. → {адреса: назва}
+    sweep — ще й спитати кожну адресу підмережі окремо (деякі точки доступу не пропускають
+    широкомовних запитів); near — відомі адреси, чиї підмережі теж треба перевірити."""
+    socks = []
+    for ip in local_ips() or [""]:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         try:
-            s.sendto(message, (t, port))
+            s.bind((ip, 0))
         except OSError:
-            pass
+            s.close()
+            continue
+        socks.append((s, ip))
+
+    def send(s, targets):
+        for n, target in enumerate(targets):
+            try:
+                s.sendto(message, (target, port))
+            except OSError:
+                pass
+            if n % 64 == 63:
+                time.sleep(0.01)
+
     found = {}
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            data, addr = s.recvfrom(1024)
-            found[addr[0]] = json.loads(data.decode()).get("name", addr[0])
-        except socket.timeout:
-            continue
-        except (OSError, ValueError):
-            continue
-    s.close()
+    start = time.time()
+    rounds = 0
+    while socks and time.time() - start < timeout:
+        if rounds < 3 and time.time() - start >= rounds * 0.4:  # пакет може загубитися, тому тричі
+            for n, (s, ip) in enumerate(socks):
+                nets = {ip.rsplit(".", 1)[0]} if ip else set()
+                targets = ["255.255.255.255"] + [net + ".255" for net in nets]
+                if sweep and rounds < 2:
+                    if n == 0:
+                        nets |= {h.rsplit(".", 1)[0] for h in near if re.fullmatch(r"[\d.]+", h)}
+                    targets += [f"{net}.{i}" for net in sorted(nets) for i in range(1, 255)]
+                send(s, targets)
+            rounds += 1
+        for s in select.select([s for s, _ in socks], [], [], 0.1)[0]:
+            try:
+                data, addr = s.recvfrom(1024)
+                found[addr[0]] = str(json.loads(data.decode()).get("name") or addr[0])
+            except (OSError, ValueError, AttributeError):
+                continue
+    for s, _ in socks:
+        s.close()
     return found
 
 
@@ -1332,7 +1371,13 @@ set "RULE=PcTransfer %USERNAME%"
 echo Installing PC Class...
 taskkill /f /im pc-transfer.exe >nul 2>&1
 netsh advfirewall firewall show rule name="%RULE%" >nul 2>&1
-if errorlevel 1 powershell -NoProfile -Command "Start-Process netsh -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('advfirewall firewall add rule name=\"' + $env:RULE + '\" dir=in action=allow program=\"' + $env:APP + '\" profile=any')" >nul 2>&1
+if errorlevel 1 goto rule
+rem An earlier "Cancel" in the Windows firewall window leaves a rule that blocks the app
+powershell -NoProfile -Command "if (Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter | Where-Object Program -eq $env:APP) { exit 1 }" >nul 2>&1
+if not errorlevel 1 goto install
+:rule
+powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('/c netsh advfirewall firewall delete rule name=all program=\"' + $env:APP + '\" & netsh advfirewall firewall add rule name=\"' + $env:RULE + '\" dir=in action=allow program=\"' + $env:APP + '\" profile=any')" >nul 2>&1
+:install
 start "" /wait "%SETUP%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 if errorlevel 1 goto failed
 exit /b 0
@@ -1408,6 +1453,59 @@ def apply_template():
     except OSError:
         pass
     return settings
+
+
+# ---------------------------------------------------------------- робота у фоні
+
+TRAY_EVENT = "Local\\PcClassShowWindow"  # другий запуск програми просить перший показати вікно
+
+
+def wake_running():
+    """Просить програму, що працює у фоні, показати вікно. → чи є така."""
+    if sys.platform != "win32":
+        return False
+    kernel = ctypes.windll.kernel32
+    kernel.OpenEventW.restype = ctypes.c_void_p
+    handle = kernel.OpenEventW(0x0002, False, TRAY_EVENT)
+    if not handle:
+        return False
+    kernel.SetEvent(ctypes.c_void_p(handle))
+    kernel.CloseHandle(ctypes.c_void_p(handle))
+    return True
+
+
+class Tray:
+    """Значок біля годинника, поки вікно сховане. notify(kind): "tray_show" або "tray_quit"."""
+
+    def __init__(self, notify):
+        import pystray
+        from PIL import Image as PilImage
+        ico = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "app.ico"
+        menu = pystray.Menu(pystray.MenuItem(t("tray_open"), lambda: notify("tray_show"), default=True),
+                            pystray.MenuItem(t("tray_quit"), lambda: notify("tray_quit")))
+        self.icon = pystray.Icon("pc-class", PilImage.open(ico), t("app_name"), menu)
+        self.icon.run_detached()
+        self.event = None
+        if sys.platform == "win32":
+            kernel = ctypes.windll.kernel32
+            kernel.CreateEventW.restype = ctypes.c_void_p
+            self.event = kernel.CreateEventW(None, False, False, TRAY_EVENT)
+
+    def asked(self):
+        """Чи запустили програму ще раз."""
+        return bool(self.event) and ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(self.event), 0) == 0
+
+    def message(self, text):
+        try:
+            self.icon.notify(text, t("app_name"))
+        except Exception:
+            pass
+
+    def close(self):
+        if self.event:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.event))
+            self.event = None
+        self.icon.stop()
 
 
 # ---------------------------------------------------------------- теми
@@ -1871,13 +1969,15 @@ class App(tk.Tk):
         self.agent = None
         self.remotes = {}
         self.shots = {}
+        self.finding, self.find_next, self.find_count, self.find_job = False, False, 0, None
         self.full_view = self.open_dlg = self.lock_win = self.watch_win = None
+        self.tray, self.quitting = None, False
         self._build(start)
         self._start_agent()
         for event in ("<Map>", "<Unmap>"):  # згорнуте вікно не запитує екрани
             self.bind(event, lambda e: e.widget is self and self._class_views())
         if minimized:
-            self.iconify()
+            self._hide()
         self.after(80, self._poll)
         self.after(2500, self._auto_check_updates)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -2298,12 +2398,51 @@ class App(tk.Tk):
         self.show(name)
         return True
 
+    def _visible(self):
+        return self.state() not in ("iconic", "withdrawn")
+
     def _on_close(self):
-        if self.sending or self.group_sending or (self.server and self.server.busy):
-            if not messagebox.askyesno(t("app_name"), t("ask_close")):
+        """Хрестик. На ПК, що приймає файли чи показує екран, вікно лише ховається до значка біля годинника."""
+        if self.agent or self._locked() or self.settings.get("autostart"):
+            self._hide(hint=True)
+        else:
+            self._quit()
+
+    def _hide(self, hint=False):
+        if not (self.sending or self.group_sending):
+            self._go("recv")  # у фоні ПК має бути готовий приймати файли
+        if not self.tray:
+            try:
+                self.tray = Tray(lambda kind: self.q.put(("app", kind, {})))
+            except Exception:  # без значка вікно не можна було б повернути
+                self.iconify()
                 return
-        if self.agent and not self._unlock():
+        self.withdraw()
+        if hint and not self.settings.get("tray_hint_shown"):
+            self.settings["tray_hint_shown"] = True
+            save_settings(self.settings)
+            self.tray.message(t("tray_hint"))
+
+    def _unhide(self):
+        if self.tray:
+            self.tray.close()
+            self.tray = None
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def _quit(self):
+        if self.quitting:
             return
+        self.quitting = True
+        try:
+            if not self._unlock():
+                return
+            if self.sending or self.group_sending or (self.server and self.server.busy):
+                if not messagebox.askyesno(t("app_name"), t("ask_close")):
+                    return
+        finally:
+            self.quitting = False
         self.send_cancel.set()
         self.group_cancel.set()
         self._stop_server()
@@ -2312,6 +2451,12 @@ class App(tk.Tk):
         for remote in self.remotes.values():
             remote.close()
         self.destroy()
+
+    def destroy(self):
+        if self.tray:
+            self.tray.close()
+            self.tray = None
+        super().destroy()
 
     # ---------- надсилання
     def _discover(self):
@@ -2849,6 +2994,10 @@ class App(tk.Tk):
                 self.about_update_btn.state(["!disabled"])
                 self.about_update_lbl.config(text=t("up_to_date") if info else t("check_failed"),
                                              foreground=C["ok"] if info else C["err"])
+        elif kind == "tray_show":
+            self._unhide()
+        elif kind == "tray_quit":
+            self._quit()
         elif kind == "kit" and "pct" in d:
             self._kit_status(t("kit_download", pct=d["pct"]))
         elif kind == "kit":
@@ -2940,12 +3089,11 @@ class App(tk.Tk):
                 self.after_idle(lambda: tile.winfo_exists() and tile.size[0] and tile.set_image(self.shots[host]))
 
     def _class_start(self):
-        """Під'єднується до всіх ПК зі списку, а коли список порожній — шукає."""
-        if not self.tiles:
-            self._class_find()
+        """Під'єднується до всіх ПК зі списку й шукає нові."""
         for host in self.tiles:
             self._class_connect(host)
         self._class_layout()
+        self._class_find(manual=False)
 
     def _class_connect(self, host):
         if host in self.remotes:
@@ -2972,17 +3120,58 @@ class App(tk.Tk):
         self.settings["class_hosts"] = [{"host": h, "name": tile.name} for h, tile in self.tiles.items()]
         save_settings(self.settings)
 
-    def _class_find(self):
-        self.c_find.state(["disabled"])
-        self.c_status.config(text=t("searching"), foreground=C["muted"])
+    def _class_find(self, manual=True):
+        """Пошук ПК. Поки відкрито «Кабінет», сам повторюється: нові ПК з'являються без натискань."""
+        if manual:
+            self.settings["class_hidden"] = []
+            self.c_status.config(text=t("searching"), foreground=C["muted"])
+        if self.finding:
+            self.find_next = self.find_next or manual
+            return
+        self.finding = True
+        self.find_count += 1
+        sweep = manual or self.find_count % 6 == 1
+        near = list(self.tiles)
 
         def work():
             try:
-                found = discover(1.5, classroom.FIND_MSG, classroom.PORT)
+                found = discover(2.0, classroom.FIND_MSG, classroom.PORT, sweep, near)
             except OSError:
                 found = {}
-            self.q.put(("class", "found", {"found": found}))
+            self.q.put(("class", "found", {"found": found, "manual": manual}))
         threading.Thread(target=work, daemon=True).start()
+
+    def _class_find_again(self):
+        self.find_job = None
+        if self.current == "class" and self._visible():
+            self._class_find(manual=False)
+        elif self.current == "class":
+            self.find_job = self.after(10000, self._class_find_again)
+
+    def _class_found(self, found, manual):
+        self.finding = False
+        if self.find_next:  # кнопку пошуку натиснули під час автоматичного
+            self.find_next = False
+            self._class_find()
+            return
+        hidden = self.settings.get("class_hidden", [])
+        new = {h: name for h, name in found.items() if h not in self.tiles and h not in hidden}
+        # ПК отримав іншу адресу: прибираємо його стару плитку, якщо вона не на зв'язку
+        for host, tile in list(self.tiles.items()):
+            if host not in found and not tile.online and tile.name and tile.name in new.values():
+                self._class_forget(host)
+        if new:
+            self._class_add_hosts(sorted(new.items(), key=lambda x: (x[1].casefold(), x[0])))
+        for host in found:  # щойно ввімкнений ПК — не чекати наступної спроби
+            remote = self.remotes.get(host)
+            if remote and not remote.online:
+                remote.retry()
+        if manual:
+            self.c_status.config(text=t("found_n", n=len(found)) if found else t("not_found_group"),
+                                 foreground=C["muted"])
+        if self.find_job:
+            self.after_cancel(self.find_job)
+        self.find_job = self.after(10000, self._class_find_again)
 
     def _class_add_hosts(self, hosts):
         for host, name in hosts:
@@ -3006,6 +3195,7 @@ class App(tk.Tk):
         if not hosts:
             messagebox.showwarning(t("app_name"), t("warn_ip"), parent=self)
             return
+        self.settings["class_hidden"] = [h for h in self.settings.get("class_hidden", []) if (h, "") not in hosts]
         self._class_add_hosts(hosts)
 
     def _class_chosen(self):
@@ -3017,13 +3207,18 @@ class App(tk.Tk):
         for x in tiles:
             x.select(state)
 
+    def _class_forget(self, host):
+        self.tiles.pop(host).destroy()
+        remote = self.remotes.pop(host, None)
+        if remote:
+            remote.close()
+        self.shots.pop(host, None)
+
     def _class_remove(self):
+        hidden = self.settings.setdefault("class_hidden", [])
         for host in self._class_chosen():
-            self.tiles.pop(host).destroy()
-            remote = self.remotes.pop(host, None)
-            if remote:
-                remote.close()
-            self.shots.pop(host, None)
+            hidden.append(host)  # автоматичний пошук не поверне його сам
+            self._class_forget(host)
         self._class_save()
         self._class_layout()
         self._class_update()
@@ -3084,7 +3279,7 @@ class App(tk.Tk):
         for host, remote in self.remotes.items():
             if host == full:
                 remote.set_view((1920, 0.3))
-            elif self.current == "class" and self.state() != "iconic" and host in self.tiles:
+            elif self.current == "class" and self._visible() and host in self.tiles:
                 remote.set_view((max(160, getattr(self, "tile_width", 320)), 2.0))
             else:
                 remote.set_view(None)
@@ -3214,11 +3409,7 @@ class App(tk.Tk):
 
     def _class_event(self, kind, d):
         if kind == "found":
-            self.c_find.state(["!disabled"])
-            self._class_add_hosts(sorted(d["found"].items(), key=lambda x: (x[1].casefold(), x[0])))
-            self.c_status.config(text=t("found_n", n=len(d["found"])) if d["found"] else t("not_found_group"),
-                                 foreground=C["muted"])
-            return
+            return self._class_found(d["found"], d["manual"])
         host = d["host"]
         tile = self.tiles.get(host)
         if tile is None:
@@ -3362,6 +3553,7 @@ class App(tk.Tk):
             self.server = None
             self.code_lbl.config(text="— — — —")
             self.recv_status.config(text=t("port_busy"), foreground=C["err"])
+            self.after(2000, lambda: self.current == "recv" and self._start_server())  # порт може звільнитися
             return
         self.code_lbl.config(text="  ".join("••••" if self._locked() else self.server.code))
         self.me_lbl.config(text=f"{socket.gethostname()}   ·   {local_ip()}")
@@ -3420,6 +3612,8 @@ class App(tk.Tk):
                     pass
         except queue.Empty:
             pass
+        if self.tray and self.tray.asked():
+            self._unhide()
         self.after(80, self._poll)
 
     def _progress_text(self, d):
@@ -3492,7 +3686,11 @@ def main():
         except Exception:
             pass
     applied = apply_template()
-    receive = "--receive" in sys.argv[1:] or bool(applied and applied.get("autostart"))
+    receive = "--receive" in sys.argv[1:]
+    if applied or "--updated" in sys.argv[1:]:  # щойно встановлено: учнівський ПК одразу працює у фоні
+        receive = receive or bool(load_settings().get("autostart"))
+    elif not receive and wake_running():
+        return
     App(start="recv" if receive else None, minimized=receive).mainloop()
 
 
