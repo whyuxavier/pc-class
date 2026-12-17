@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Data Transfer / Перенесення даних — fast folder transfer between PCs on a local network.
+"""PC Class (раніше PC-Transfer) — файли та екрани комп'ютерів кабінету в локальній мережі.
 
 Run: python pc_transfer.py  (on both computers)
 New PC: "Receive" shows a code.  Old PC: "Send" → choose folders, the PC and the code.
 Group mode: one folder to many PCs at once, forwarded PC-to-PC over the LAN.
+Classroom mode (classroom.py): screens of all PCs and simple commands.
 """
 
 import ctypes
 import base64
+import io
 import json
-import math
 import os
 import queue
 import random
@@ -29,7 +30,19 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont, simpledialog
 
-APP_VERSION = "1.5.0"
+import monster
+
+try:
+    import sv_ttk  # вигляд Windows 11
+except ImportError:
+    sv_ttk = None
+try:
+    import classroom
+    from PIL import Image, ImageTk
+except ImportError:  # без Pillow і cryptography працює лише передача файлів
+    classroom = None
+
+APP_VERSION = "2.0.0"
 DEFAULT_CODE = "1234"  # код, який діє, доки вчитель не встановить свій
 TCP_PORT = 50505
 UDP_PORT = 50506
@@ -37,11 +50,11 @@ DISCOVER_MSG = b"PCMOVE_DISCOVER_V1"
 CHUNK = 1024 * 1024
 SKIP_FILES = {"desktop.ini", "thumbs.db"}
 
-C = dict(
+C = dict(  # значення підставляються з LIGHT або DARK
     bg="#f3f5f9", card="#ffffff", accent="#2563eb", accent_dark="#1d4ed8", accent_off="#a9c0f3",
     text="#111827", muted="#6b7280", border="#e3e7ee", ok="#15803d", err="#dc2626", soft="#e8efff",
     btn="#eef1f6", btn_hover="#e2e7ef", btn_icon="#374151", field="#ffffff", trough="#e4e9f2", log="#f7f9fc",
-)  
+)
 FONT = "Segoe UI"
 FONT_CANDIDATES = ["Segoe UI", "Arial", "Calibri", "DejaVu Sans", "Noto Sans", "Liberation Sans"]
 
@@ -99,13 +112,44 @@ STRINGS = {
     "std_Music": ("Музика", "Music"),
     "std_Videos": ("Відео", "Videos"),
     # інтерфейс
-    "app_name": ("Перенесення даних", "Data Transfer"),
+    "app_name": ("PC Class", "PC Class"),
+    "mode_files": ("Файли", "Files"),
+    "mode_class": ("Кабінет", "Classroom"),
+    "class_empty": ("Комп'ютерів поки немає. Встановіть на них шаблон із керуванням.",
+                    "No computers yet. Install a template with control on them."),
+    "class_make_kit": ("Створити шаблон…", "Create a template…"),
+    "class_open": ("Відкрити", "Open"),
+    "class_files": ("Файли", "Files"),
+    "class_lock": ("Заблокувати", "Lock"),
+    "class_unlock": ("Розблокувати", "Unlock"),
+    "class_power": ("Живлення", "Power"),
+    "class_restart": ("Перезавантажити", "Restart"),
+    "class_shutdown": ("Вимкнути", "Shut down"),
+    "class_remove": ("Прибрати зі списку", "Remove from list"),
+    "class_add_prompt": ("IP або діапазон, наприклад 192.168.1.21-30:", "IP or range, e.g. 192.168.1.21-30:"),
+    "class_selected": ("Вибрано: {n}", "Selected: {n}"),
+    "class_hint": ("Клацніть, щоб вибрати. Двічі — відкрити екран.", "Click to select, double-click to open a screen."),
+    "ask_restart": ("Перезавантажити вибрані ПК ({n})? Незбережена робота учнів втратиться.",
+                    "Restart the selected PCs ({n})? Students' unsaved work will be lost."),
+    "ask_shutdown": ("Вимкнути вибрані ПК ({n})? Незбережена робота учнів втратиться.",
+                     "Shut down the selected PCs ({n})? Students' unsaved work will be lost."),
+    "open_title": ("Відкрити на вибраних ПК ({n})", "Open on the selected PCs ({n})"),
+    "open_prompt": ("Посилання або назва програми", "Link or program name"),
+    "row_connecting": ("з'єднання…", "connecting…"),
+    "row_offline": ("немає зв'язку", "offline"),
+    "row_denied": ("ключ іншого вчителя", "another teacher's key"),
+    "err_screen": ("екран недоступний", "screen unavailable"),
+    "err_open": ("не вдалося відкрити", "could not open"),
+    "err_command": ("не вдалося виконати", "command failed"),
+    "watching": ("Вчитель бачить екран", "The teacher can see this screen"),
+    "control": ("Учитель може бачити екран і керувати цим ПК", "The teacher can see the screen and control this PC"),
+    "kit_mode": ("Що дозволити на учнівських ПК", "What to allow on students' PCs"),
+    "kit_files_only": ("Лише файли", "Files only"),
+    "kit_control": ("Файли й керування", "Files and control"),
     "home_send": ("Надіслати", "Send"),
     "home_recv": ("Отримати", "Receive"),
     "home_group": ("Розіслати групі", "Send to group"),
     "tip_settings": ("Налаштування", "Settings"),
-    "tip_back": ("Назад", "Back"),
-    "send_title": ("Надіслати дані", "Send data"),
     "what": ("Що переносити", "What to transfer"),
     "programs_list": ("Список встановлених програм", "List of installed programs"),
     "other_items": ("Інші папки й файли", "Other folders and files"),
@@ -133,7 +177,6 @@ STRINGS = {
     "warn_pick_items": ("Виберіть хоча б одну папку або файл.", "Select at least one folder or file."),
     "progress": ("{done} з {total}   ·   {speed}/с   ·   залишилось ~{eta}",
                  "{done} of {total}   ·   {speed}/s   ·   ~{eta} left"),
-    "recv_title": ("Отримати дані", "Receive data"),
     "save_to": ("Куди зберігати", "Save to"),
     "tip_change_folder": ("Змінити папку", "Change folder"),
     "spread": ("Розкласти по стандартних папках цього ПК", "Put standard folders into this PC's own folders"),
@@ -146,7 +189,6 @@ STRINGS = {
     "bad_n": (" Не передано: {n}.", " Not transferred: {n}."),
     "tip_open_folder": ("Відкрити папку", "Open folder"),
     "recv_default_dir": ("Перенесені дані", "Transferred data"),
-    "group_title": ("Розіслати групі", "Send to group"),
     "what_group": ("Що розіслати", "What to send"),
     "where_group": ("Куди на кожному ПК", "Where on each PC"),
     "other_folder": ("Інша папка", "Other folder"),
@@ -199,16 +241,14 @@ STRINGS = {
     "kit_download": ("Завантаження інсталятора… {pct}%", "Downloading the installer… {pct}%"),
     "kit_done": ("Готово. Запустіть install.bat на кожному ПК.", "Done. Run install.bat on every PC."),
     "kit_no_setup": ("Шаблон створено, але інсталятор не завантажився. Покладіть у цю папку "
-                     "PcTransfer-Setup.exe версії {v} або новішої.",
-                     "The template is ready, but the installer was not downloaded. Put PcTransfer-Setup.exe "
+                     "PC-Class-Setup.exe версії {v} або новішої.",
+                     "The template is ready, but the installer was not downloaded. Put PC-Class-Setup.exe "
                      "version {v} or newer in this folder."),
     "kit_failed": ("Не вдалося створити шаблон: {err}", "Could not create the template: {err}"),
     "autostart": ("Запускати прийом разом із Windows", "Start receiving with Windows"),
     "version": ("Версія {v}", "Version {v}"),
     "save": ("Зберегти", "Save"),
     "code_4": ("Код має складатися з 4 цифр.", "The code must be 4 digits."),
-    "ask_stop_send": ("Зупинити передачу?", "Stop the transfer?"),
-    "ask_stop_group": ("Зупинити розсилку?", "Stop sending?"),
     "ask_stop_recv": ("Зупинити отримання?", "Stop receiving?"),
     "ask_close": ("Передача ще триває. Закрити програму?", "A transfer is in progress. Close the app?"),
     "pick_folder": ("Виберіть папку", "Choose a folder"),
@@ -216,10 +256,10 @@ STRINGS = {
     "pick_dest": ("Куди зберігати отримані файли", "Where to save received files"),
     "tab_settings": ("Налаштування", "Settings"),
     "tab_about": ("Про програму", "About"),
-    "about_desc": ("Швидко переносить папки й файли між комп'ютерами локальною мережею: з одного ПК на інший "
-                   "або одразу на всі комп'ютери кабінету.",
-                   "Quickly moves folders and files between computers on a local network: from one PC to another "
-                   "or to every computer in a classroom at once."),
+    "about_desc": ("Переносить папки й файли між комп'ютерами локальною мережею та показує екрани "
+                   "комп'ютерів кабінету: можна відкрити посилання чи програму, заблокувати екран, вимкнути ПК.",
+                   "Moves folders and files between computers on a local network and shows the screens of classroom "
+                   "PCs: open a link or a program, lock the screen, shut a PC down."),
     "author": ("Автор", "Author"),
     "author_name": ("Олександр Мрочко", "Oleksandr Mrochko"),
     "github_page": ("Сторінка програми на GitHub", "App page on GitHub"),
@@ -275,13 +315,10 @@ POLISH = {
     "std_Pictures": "Obrazy",
     "std_Music": "Muzyka",
     "std_Videos": "Wideo",
-    "app_name": "Przenoszenie danych",
     "home_send": "Wyślij",
     "home_recv": "Odbierz",
     "home_group": "Wyślij do grupy",
     "tip_settings": "Ustawienia",
-    "tip_back": "Wstecz",
-    "send_title": "Wysyłanie danych",
     "what": "Co przenieść",
     "programs_list": "Lista zainstalowanych programów",
     "other_items": "Inne foldery i pliki",
@@ -308,7 +345,6 @@ POLISH = {
     "warn_code": "Wpisz 4-cyfrowy kod z ekranu drugiego komputera.",
     "warn_pick_items": "Wybierz co najmniej jeden folder lub plik.",
     "progress": "{done} z {total}   ·   {speed}/s   ·   pozostało ok. {eta}",
-    "recv_title": "Odbieranie danych",
     "save_to": "Gdzie zapisać",
     "tip_change_folder": "Zmień folder",
     "spread": "Rozłóż do standardowych folderów tego komputera",
@@ -320,7 +356,6 @@ POLISH = {
     "bad_n": " Nie przesłano: {n}.",
     "tip_open_folder": "Otwórz folder",
     "recv_default_dir": "Przeniesione dane",
-    "group_title": "Wyślij do grupy",
     "what_group": "Co wysłać",
     "where_group": "Gdzie na każdym komputerze",
     "other_folder": "Inny folder",
@@ -369,14 +404,12 @@ POLISH = {
     "kit_download": "Pobieranie instalatora… {pct}%",
     "kit_done": "Gotowe. Uruchom install.bat na każdym komputerze.",
     "kit_no_setup": "Szablon jest gotowy, ale nie udało się pobrać instalatora. Umieść w tym folderze "
-                    "PcTransfer-Setup.exe w wersji {v} lub nowszej.",
+                    "PC-Class-Setup.exe w wersji {v} lub nowszej.",
     "kit_failed": "Nie udało się utworzyć szablonu: {err}",
     "autostart": "Uruchamiaj odbiór razem z Windows",
     "version": "Wersja {v}",
     "save": "Zapisz",
     "code_4": "Kod musi składać się z 4 cyfr.",
-    "ask_stop_send": "Zatrzymać przesyłanie?",
-    "ask_stop_group": "Zatrzymać rozsyłanie?",
     "ask_stop_recv": "Zatrzymać odbieranie?",
     "ask_close": "Przesyłanie jeszcze trwa. Zamknąć program?",
     "pick_folder": "Wybierz folder",
@@ -384,8 +417,8 @@ POLISH = {
     "pick_dest": "Gdzie zapisać odebrane pliki",
     "tab_settings": "Ustawienia",
     "tab_about": "O programie",
-    "about_desc": "Szybko przenosi foldery i pliki między komputerami w sieci lokalnej: z jednego komputera "
-                  "na drugi albo od razu na wszystkie komputery w pracowni.",
+    "about_desc": "Przenosi foldery i pliki między komputerami w sieci lokalnej i pokazuje ekrany komputerów "
+                  "w pracowni: można otworzyć link lub program, zablokować ekran, wyłączyć komputer.",
     "author": "Autor",
     "author_name": "Oleksandr Mrochko",
     "github_page": "Strona programu na GitHub",
@@ -396,6 +429,36 @@ POLISH = {
     "update_available": "Dostępna nowa wersja {v}",
     "btn_update": "Aktualizuj",
     "downloading": "Pobieranie aktualizacji… {pct}%",
+    "mode_files": "Pliki",
+    "mode_class": "Pracownia",
+    "class_empty": "Nie ma jeszcze komputerów. Zainstaluj na nich szablon ze sterowaniem.",
+    "class_make_kit": "Utwórz szablon…",
+    "class_open": "Otwórz",
+    "class_files": "Pliki",
+    "class_lock": "Zablokuj",
+    "class_unlock": "Odblokuj",
+    "class_power": "Zasilanie",
+    "class_restart": "Uruchom ponownie",
+    "class_shutdown": "Wyłącz",
+    "class_remove": "Usuń z listy",
+    "class_add_prompt": "IP lub zakres, np. 192.168.1.21-30:",
+    "class_selected": "Wybrano: {n}",
+    "class_hint": "Kliknij, aby wybrać. Dwukrotnie — otworzyć ekran.",
+    "ask_restart": "Uruchomić ponownie wybrane komputery ({n})? Niezapisana praca uczniów zostanie utracona.",
+    "ask_shutdown": "Wyłączyć wybrane komputery ({n})? Niezapisana praca uczniów zostanie utracona.",
+    "open_title": "Otwórz na wybranych komputerach ({n})",
+    "open_prompt": "Link lub nazwa programu",
+    "row_connecting": "łączenie…",
+    "row_offline": "brak połączenia",
+    "row_denied": "klucz innego nauczyciela",
+    "err_screen": "ekran niedostępny",
+    "err_open": "nie udało się otworzyć",
+    "err_command": "nie udało się wykonać",
+    "watching": "Nauczyciel widzi ekran",
+    "control": "Nauczyciel może widzieć ekran i sterować tym komputerem",
+    "kit_mode": "Na co pozwolić na komputerach uczniów",
+    "kit_files_only": "Tylko pliki",
+    "kit_control": "Pliki i sterowanie",
     "installing": "Instalowanie… Program zostanie uruchomiony ponownie.",
     "update_failed": "Nie udało się zaktualizować: {err}",
     "check_failed": "Nie udało się sprawdzić aktualizacji.",
@@ -666,6 +729,17 @@ def _is_link(p):
         return os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
     except OSError:
         return True
+
+
+def open_kind(text, apps=()):
+    """Посилання чи програма? → ("url" | "app", значення)."""
+    if text.casefold() in {a.casefold() for a in apps}:
+        return "app", text
+    if re.match(r"https?://", text, re.I):
+        return "url", text
+    if re.match(r"[\w-]+(\.[\w-]+)+(:\d+)?([/?#]\S*)?$", text) and not re.search(r"\.(exe|lnk|bat|msc|cpl)$", text, re.I):
+        return "url", "https://" + text
+    return "app", text
 
 
 def parse_host(host):
@@ -1097,7 +1171,7 @@ class ReceiverServer:
                     pass
 
 
-def discover(timeout=1.5):
+def discover(timeout=1.5, message=DISCOVER_MSG, port=UDP_PORT):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     s.settimeout(0.25)
@@ -1107,7 +1181,7 @@ def discover(timeout=1.5):
         targets.add(ip.rsplit(".", 1)[0] + ".255")
     for t in targets:
         try:
-            s.sendto(DISCOVER_MSG, (t, UDP_PORT))
+            s.sendto(message, (t, port))
         except OSError:
             pass
     found = {}
@@ -1243,19 +1317,19 @@ def set_autostart(enabled):
 # у профіль користувача, а програма застосовує його під час першого запуску.
 
 KIT_TEMPLATE = "pc-transfer-template.json"
-KIT_SETUP = "PcTransfer-Setup.exe"
-KIT_MIN_VERSION = (1, 5, 0)  # старіші інсталятори не знають про шаблон
+KIT_SETUP = "PC-Class-Setup.exe"
+KIT_MIN_VERSION = (2, 0, 0)  # старіші інсталятори не знають про шаблон
 
 # Правило брандмауера додається заздалегідь (один запит прав адміністратора),
 # щоб учень не побачив вікна «Дозволити доступ?» під час першого прийому.
 INSTALL_BAT = r"""@echo off
 setlocal
-title PcTransfer
-set "SETUP=%~dp0PcTransfer-Setup.exe"
+title PC Class
+set "SETUP=%~dp0PC-Class-Setup.exe"
 if not exist "%SETUP%" goto nosetup
 set "APP=%LOCALAPPDATA%\Programs\PcTransfer\pc-transfer.exe"
 set "RULE=PcTransfer %USERNAME%"
-echo Installing PcTransfer...
+echo Installing PC Class...
 taskkill /f /im pc-transfer.exe >nul 2>&1
 netsh advfirewall firewall show rule name="%RULE%" >nul 2>&1
 if errorlevel 1 powershell -NoProfile -Command "Start-Process netsh -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('advfirewall firewall add rule name=\"' + $env:RULE + '\" dir=in action=allow program=\"' + $env:APP + '\" profile=any')" >nul 2>&1
@@ -1264,7 +1338,7 @@ if errorlevel 1 goto failed
 exit /b 0
 
 :nosetup
-echo PcTransfer-Setup.exe was not found next to install.bat.
+echo PC-Class-Setup.exe was not found next to install.bat.
 pause
 exit /b 1
 
@@ -1275,9 +1349,9 @@ exit /b 1
 """
 
 
-def make_template(code, place, autostart, locked):
+def make_template(code, place, autostart, locked, teacher_pub=""):
     return {"app": "pc-transfer", "template": 1, "group_code": code, "recv_place": place,
-            "autostart": bool(autostart), "locked": bool(locked), "lang": LANG}
+            "autostart": bool(autostart), "locked": bool(locked), "lang": LANG, "teacher_pub": teacher_pub}
 
 
 def write_kit(folder, template):
@@ -1317,6 +1391,9 @@ def apply_template():
         settings = load_settings()
         settings.update(group_code=data["group_code"], autostart=bool(data.get("autostart")),
                         locked=bool(data.get("locked")))
+        pub = data.get("teacher_pub") or ""
+        settings["teacher_pub"] = pub if classroom and classroom.load_public(pub) else ""
+        settings["control"] = bool(settings["teacher_pub"])
         if data.get("lang") in LANGS:
             settings["lang"] = data["lang"]
         try:
@@ -1336,14 +1413,14 @@ def apply_template():
 # ---------------------------------------------------------------- теми
 
 LIGHT = dict(
-    bg="#f3f5f9", card="#ffffff", accent="#2563eb", accent_dark="#1d4ed8", accent_off="#a9c0f3",
-    text="#111827", muted="#6b7280", border="#e3e7ee", ok="#15803d", err="#dc2626", soft="#e8efff",
-    btn="#eef1f6", btn_hover="#e2e7ef", btn_icon="#374151", field="#ffffff", trough="#e4e9f2", log="#f7f9fc",
+    bg="#f3f3f3", card="#ffffff", accent="#005fb8", accent_dark="#0f6cbd", accent_off="#a9c8e6",
+    text="#1b1b1b", muted="#616161", border="#e3e3e3", ok="#0f7b0f", err="#c42b1c", soft="#e0eefa",
+    btn="#f5f5f5", btn_hover="#e8e8e8", btn_icon="#3b3b3b", field="#ffffff", trough="#e3e3e3", log="#f9f9f9",
 )
 DARK = dict(
-    bg="#15171c", card="#1e2128", accent="#4f8cff", accent_dark="#3b76e6", accent_off="#2a3c63",
-    text="#e6e8ee", muted="#9aa1ad", border="#2e323b", ok="#4ade80", err="#f87171", soft="#22314f",
-    btn="#2a2e37", btn_hover="#363b47", btn_icon="#d1d5db", field="#16181d", trough="#2e323b", log="#191c22",
+    bg="#202020", card="#2b2b2b", accent="#60cdff", accent_dark="#4fb8e8", accent_off="#2f5a70",
+    text="#f3f3f3", muted="#a8a8a8", border="#3a3a3a", ok="#6ccb5f", err="#ff99a4", soft="#21414f",
+    btn="#353535", btn_hover="#404040", btn_icon="#dcdcdc", field="#242424", trough="#454545", log="#242424",
 )
 
 
@@ -1386,6 +1463,48 @@ def set_titlebar(win, dark):
 # Lucide icons (https://lucide.dev, ISC License; see THIRD_PARTY_NOTICES.md),
 # pre-rendered alpha masks for several screen scales: name -> {size: base64(zlib(alpha bytes))}
 ICON_MASKS = {
+    "download": {
+        16: "eNpjYMAKQkNR+atWUcC/XQjiF9yG8Qv/Fa1aVfSvAK6g4P+lC/8rIOzISCBR9P9/EZQNMWn6DJipyCaD2CvXIPhrVzIwlHxbswoK1nwvZmBgLloFB0XMGB4FAGsqMf0=",
+        20: "eNpjYMAD1NQwxc6cwRS7coV6YuFGEDGjcITYi0/WIDHrTy8QYlYfvzhcuWL16Ys9A4rg/XsIIRYPFiBp/envX6ABUK7ffz+QlPWfPyAhCDf0fyhYvbs7mAJzYWJQgF0sBGjl/82hSGDrf3OgzLL/KGAxWLklsjpzHEEOAOySTg0=",
+        25: "eNpjYKAAuN51xS7R9b9rcEnYdAtAJQS6bZAlNvw/JQCWEDj1fwOyhO5roAxQAij+WhfFLM3n/89O+j/xxP9Xemi2AGVe/H+GIm7oBab0Xv////81RNzLEETe/68Akfn2/xtEXOH/fRD16r82RKv3TW8IQ/v/KxQJOCBb4tL/TmNU0PX/Akgi+T8mSATrTLzwDhVcSCArzQAA02N6sA==",
+        30: "eNrd0zEOgjAUBuA6cgI0kJjgTNiZOAET8QoSEwIJB4AIg/EWTg7cyaRObAw4sP3yiI1Qq4tM/str+vW9Li1jcyUIvqAN2J/VA7x/UaOKXxpXxlRToBBaAOlUTU48aI/clEavr8CJ9ADcNm83E1+AsxIZs/rhFG6Nd7XIHbNAN9KoJGhEdw3UorNBQiUHxBin6xyxBnJJx5lBM6UugIzqHlC8xC0QUl3doUyrD8f8Von+c8oyLI9Syp3+6895AIBGr90=",
+        40: "eNrt1D0KwjAUB/DW3TaUbuKJVPAqvUcgg4p3SAUdSycRFyl4BqmDOIhDDvC3bdqmljR0q4NvSng/Xj5eiGX9SjiUOn0cBWgfxwH+d8O7QMSk6UgkAp0TQEKUIwkgdC6GhNLlDJHOuZcsc/WkqyYGmDsTq+AB2BtZCd/Ay8zK3RdRHL1VhTG3DRVTWQawVsVGNZX9bpT7AJ6ero2thk6SZGr1cJ3PYkAXdrtd7bbAbdz5K6XASg6X2cWmXB/hPUvOpBudYYyjXdb2T0bm15sYLTYd6/L13B701/4APd44OA==",
+    },
+    "network": {
+        16: "eNpjYAACRrvQUBsGBCj7DwQlCP6qVQwMK1fj5i85npV1bCmC7/Ds//8XLkgGgnVAAWvnqlWrHj8GEu2sIL7PfyDz2DEg8d8LxA/7D1P5P4yBgefU//8/m0C89p///x/lDvgfXdf7kxHo5p+9ddH/A0CqQ/+D+P9DQTrQ+cq/gV45DdJ/Esj4o8ygGBoawAPic/mHhiozAADTx00H",
+        20: "eNqFzj0PAUEQBuDJ4R+QuMTnNi50NES0qH39CxJRnEYot71SiEqjU9JfSSHRqOj4Bae7140t3InEW0xmn+zuDJFKWogUBRI5wosd9lsTWym3qPutiy5RD51/1oZZq43R8lvsyTOe0cDg7OjxGOXoK+dz4M7+4MVxuO4yyhbg0/3OFXNlG3zeYMM1MTjBLCmpmjj1YxS68RYoM1Xe7TVkwDKKDUzYJmgUDQtGHjOiAqZsUxSIZsj/sqRrS7nEkG2IpZS2m6SVy//qbPrFa92118WFEJraRcsKoRO9AOZodmk=",
+        25: "eNpjYCAABDa8effu3evV3OgSrf8hIANdYtX/OiUlpbr/qzAlsoFk1v/VlEtM+H/92Itj1//PQ5fQ+gp21A9bDI/Ix+38vzNeEZsfu/53oYkwJ3WAwIn/J8B0IhNMov0/KmiFSVz6vwykcvKhySBq2f+LMImr/x2QDHb4fxXCsEp99r8niBcqzBfa8/9ZihmQ1QQx9xLERv67EG4mA8OL/0euPN33+r8bWCLk/+t9T68c+X+LgeHrfwWgwJb/iWCJxP9bgKTC/6/kSHz5bweMun3/E8ASCf/3AXl2IInNUO9agSUU/0J45xgYdM8AU8e7p41Qf1Q8AXHPm+BOTwDft72c",
+        30: "eNpjYCAOcNRu3w0E20pZsMnO+Q8FU7DJfvx/F6T33v/32GT//28AUQ3//9NX9u//RS6RkS6L/v/FJnsB5qPL2GStXkMk3zlgDSxOq+L//4uteXAFpsP//9g0Cjm6gABIL5jhIIgk6fXlPxr45I6QvfcfA9xGDohFYANB/gWDRf//YQQTAiACjNXYBajXUQQhJ+m46P9/FwNmIFPqGsSi31kwyeI/EJELYgwMU2Hu+CUK1fkHJjKBgWHf/wsuARkgr9pBZO1Ans4IcLnwfy8Dw/7/+1GDCcYCS9BOdsP/96CEeub/f0OIrMH//2dBIu/+b2BgCIG5/worRJYFnkgigbzgtSCVuydLwkJDtH8XSGB9FKG8BQAuqxEq",
+        40: "eNpjYCALSHqFgoGHIF5lpb/+Q8GPDDzKnP79h4O/VrjVTfqPBPpxq1v1//8qOGs1MepWDml1y///Px4aWlUVGnrs//8VuNXVIIdfA251Yq8Ryt7L4Ik41c2fIKq+7NYjlGQQnqGHOt/5q6Dg8f//j2HseV5oylr+4wD1KMoU/uJS90cWWV0QUARm1/qbN9fD2EDhAGR1YUABbK4GCofRSh3ftGdQJ59F0Zt07Q9E/FEPB5DLuB3Jd0gKk5GEQUlRGzkULiLUXUMWV2dgCAZSoaGZndGhfUCrGWHKGIGW9oZGd2aGgtwejOyFUCALoQ6kHdkzw0WdNXI4PUOE31NkcWBZyH4biT8Voa4XSfghJ1BA/y6cv40XoY5rDUKZOViE1RJSdgdrM6IkFpUgiLgNJwkVAQCAU+VT",
+    },
+    "lock": {
+        16: "eNpjYAABYV8fIQYEKPr2//+3fDg3+l8lH1/NvzAY/+IcELngHIz/JxKs6jeM/x+sMuw/hKcQ9L8vFAj6/gfJALmOP/7DwVcLBob5B5lh+liOzWVgWLUK4Y7VK0nnzzvKCjfvMNA8iy8I+77bAkWlg0KhIEiOgQEATndDMw==",
+        20: "eNpjYIAAZnl5ZgYUwFr35v//V9UsSELMW/7f6Ou/9X8TE0Is5/98oBLWxf8zEGIXX3KAKK435xBivzdA6E2/EGL/V0Lolf/xiIm1rvr/aBUYPPq/slEQKMR5+z8KuMjGwOD8vxbJpYyt/50YGEL/hyL7KOR/GPXFgv5HIIuF/w9mYFD8fa2qHA4qL/xVBcqkf0d28q8isHJOA2M4MOBmYGAAAOVbaPc=",
+        25: "eNpjYCAETBY+ePdggSGGeNPf/yDwtx5NvOL/v8X2Sg5L/v8vQRGX+/k/G8zI//9dBlmi5v9eKOvg/0pkiU3/M6GsnP/rkSX2/w+DssL+76dAQqJo+tP/u2dCwO7/T6dnC4LFNd/8RwcP5UASG/6f7pi7q7sDArp3z+24+n8pSOLxf2O0YLD4/xBEvfqvjSah8//lgEu8/K+DJqH7/wWIOvp/orISCuj4fwwkEfgfE0SDdQafeIcKzsXjS04As4WlFg==",
+        30: "eNpjYCASsAbN3LlzRhArVkmXe//B4I4TFsnYP///fzp69PP//7+jMCRNfv3/ks3BwMCR+/X/T0N02UP/f1hDWLa//u9Hk9T8/78Dxu75/18FVTbl/39NGFvn//8kVNm6//+ZYWyW//9rUGUb/v9HcP7/b6CSrGhU+e7//8vh4P//3eVB/FBJ19f/sYDHZhCdWCX//3/EB5KN/P8/ghE96Jiy//8PhXqVETNSmP7/r8NwLobDh58sMFlYYEpq//+fCqLlvv3/um83Gtj34f8vSOJK/o0tEv4VQ00xn7gLXe/uGfaEsxYAW/vrMg==",
+        40: "eNpjYCATcFsGB1lyE1LlsvXnfyD4sdkJnyqRDf/hYJ0wTmVyt/8jgZsyuFx2FSj7qlqLlVW79jWQeYkLu7qJQLkdUNtEdgM5fViVyf76//8IO4zHcfz//59Yba79//+3GoKr/vv//yps6g7//78Rmb/5//8D2NS9+/8/H5lf9P//a2zq/v3/H47Mj/j//y82dUAPhiHzw4ACg0Uds3ZQKCgCQpFAH1AgNNSSBUlZ5Ov/OMETZ7iykv/4wJ9IqDLV73jV/X8nAVGXD0y/HszY0xBjHDD40yDs+f//b8WdxoEJbC6Eter//1W41a3+/3/lqLrBqG7e//+7cKvb/v//PAgr8///f/FM2FUx+wLLwxwIW/Id/vT3TQmqKeoPXnV5cNOdHuNW9SIU2RkWIaFYQZAmE2nVAABh4aQ5",
+    },
+    "unlock": {
+        16: "eNpjYAABYR9fIQYEKPr2//+3fDg35l8VH1/NvwgY/9IcELngHIz/NxJE6rbC+P/DkMxiUAj63xcKBkEyQK7jj/9w8NWCgWH+QWaYSpZjcxkYVq1CaF29knT+vKOscPMOA82z+IKw77stUFQ6KBQKguQYGAB+p0Bd",
+        20: "eNpjYIAAZlU1ZgYUwFb/9v//NzUsSELMW/9f7+q88X8TE0Is+/88oBLWRf/TEWIXX3KCKK43ZxFivzdA6KrZCLH/KxkwAIaYWOuq/49WQcHKRkGgEOft/yjgIhsDg/P/WiRNjK3/nRgYQv+HIpsU8j+M+mJB/yOQxcL/BzMwKP6+VlUOB5UX/qoCZdK/Izv5VxFYOaeBMRwYcDMwMAAAdStkhg==",
+        25: "eNpjYCAETBY//PJwoRGGeMvf/yDwtwFNvOL/v0V2SnZL/v8vRRGX//k/C8zI/f9DBlmi7v8eKOvA/0pkiU3/M6CsxP+TkCX2/w+DshhtubBLoAHsEhJF05/+3z0TDqZnC4LFNd/8RwcP5UASG/6f7pi7q7sDAa7+XwqSePzfGM1si/8PQdSr/9poEjr/Xw64xMv/OmgSuv9fgKij/ycqK6GAjv/HQBKB/zFBNFhn8Il3qOBcPL7kBACMWJ3l",
+        30: "eNpjYCASsIXO2rV7VjArVknXe//B4I4jFsn4P///fzpy+NP//7+jMSRNf/3/nMnOwMCR+/X/TyN02cP/f1hBWLY//x9Ak9T8/78dxu7+/18VVTbt/391GFv7//9wVNm6//+Z4Jy2pfyosg3//+MJCbJlRaPKd///X44CgmBWu77+jwU8NoPoxCr5//8jPpBs5P//EYzoljFl//8fCvUqI6ZbmP7/r8Pj3P//G4anbMr//xaYksAEkgqi5b79/7pvNxrY9+H/LxWwsuTf2CLhXzHUFPOJu9D17p5hTzhrAQCM8eEa",
+        40: "eNpjYCAT8FiFhFjxEFLlvu3XfyD4tdUFnyqRzf/hYJ0wTmVyd/4jgVuyuFx2FSj7slKTlVmz+hWQeZkbu7pJQLntQhC28C4gpw+rMnmgDw6zw3jsx/7//ymDTV0d0JsqCK767///q7CpO/r//3pkPtDvB7Gpe///fx4yP/X//13Y1P37/z8Mmc9SN1sBm7r/aOpwgYFQx6wdFAqKgFAMYMmCpCzy9X+c4IkzXFnJf3zgTyRUmep3vOr+v5OAqMv///+HBzN2hzPGAYM/DcKe////Vtxe3P3//1wIa9X//6twq1v9///KUXWDUd08HBkQArb//z8Pwsr8//9fPBOOhO778///HAhb8h3+9PdNCaop6g9edYhSwukxblUvQpGdYRESihUEaTKRVg0AAJ2Okmw=",
+    },
+    "power": {
+        16: "eNpjYAADBQUGFLB8OSp/1SoEW4UDwufUBnMtf0RA+EG/HIBc5uvbmCB8xnV3WRkYvP6pwvTL/wliYOi+gDDvxCQGhsUbQazQUBC5cjUDw7TDCJt2zWNgiP8uCONyf85kYOB73wHjN3wWBpLpfxMg3Og/eWC69f9aZ0FBx5X/uqHqPE//B4JzvgiD5dzc5SEsAFXgMRE=",
+        20: "eNpjYIACHh4GDHDwIKbYlSsExcx4YGK8TlChtP8VMLGi/4VgIZXvd0RhYvxXf+mAxBb8t0WYZ/xvFZBk/3IE2Y5dP3gZGEz+1yCLFf13YGDw+x8L5rS1gang/xEMDO7/05DdFf0/iIFB8f8UZLGu/yCLb73gQAix3H/CCKTy/tcixIr+V4Eotku/Q2BCvj9vckE88uxvrzCIIdD+56UmVFb++P/vOyb0b/32/4wK3BSm8N3f/v//sS+GGSW8WGRkWWFsAPxJTKY=",
+        25: "eNpjYCAMvJ95Y5fo+t9FuYQAG5IEpwhc3OLTISSJ/T9coOIiz/6vRpKY+/+dDERi9v/L3EgSbCf+rwSLS//6b4Viue7fv2oguvD/QTRXbf7fAKI2/C9Ck0j6fwBEXfnvDOE3/2+GMIz/PwFRj/4bQ/gSNRIQhur/Dyg64MAEomM9zA44SP6/H0Tl/z+MJrH5fz2Ikvr13xpFHOYPhpn/r/IgibOf+r8CwhJ++n8nN0J83f830lC2+ef/VyyhbKPT/787wVWZP/v//0CuraF11q5//187IpkrMvv3fwj4u1gK1YkyJVtuvru1o0KBYGICAOV/d98=",
+        30: "eNpjYCAasEyZwoJb1ur/fyvcsg7//zvQU1bs+AVhZFnBmzfl4ZJsx///t0GWNfj//wo3TLb5///5jCgm9/z/PxUqKfvj/1k2VHuZ9v3/ow2R7f7/3wzdVep//s8FMxif/t+P6ea1/z+CzdP6/z8DUzYc6tDI///1MWVl///PAtGF//8LwIS+fZOFMpn+/G8G0aX//8P9JisLD4Sf/9tAVMr//wqYwcf3/38ZiLb//98fU9b2//8AEM314/8sTNm2///EwYyN/z8LoUtyPv9/FMJy+/9/Irps7f//UVDm/v9/vVElrX/+v8AMZat9/v/FBVnS4t3/n0ZwXsCf/79r2ODpNv/7/38JSIpDvv//f79ECRwgebf+//+VhGKR4eX/QPDm4vlXIPq2DXo2SLn2Hwpu57FjSZH6+TNXrZ1dZMJIbMYCAAFJrJQ=",
+        40: "eNrVlUsoRFEYx2fGOxGTptgMJa/NCGMSshgLG03YEEnNQsluyEJpykLqymKk0MikGY9SrKQosmFnYyVCmqa8ySvM33e7d8x9HU2zc1b/7/t+93yPczpXp4t72WwxYU7AGQu3DCzHwq0Cq/+Xc3jK1Zx1sVeB9YQRSlBxV8CwDKv5AJ4StbiwQ4KlnwJfbeq89a/AjSnKjQIY0uqjiwLeX8z4DOwbNPtdoUSFEWOAyqjSnouZCp+MGEfANmt+PiAkpsqjIrpZnJ2ClYJsJWlicckvQL8gh4FL9rkdAFOC8lC3kgAHcPLP1gQ1B2xJApkclykxvcCmoKaBXfYFCQDrgnIDJ2xuD5gVVCfNPIOFGe6AQUEW0VyaWZyVgg2iPgcCLG6CLlyKqMeBD7M2lvUA+CJGwSfgZ26H6DMyT1arFlb7+Ts9fuXeA48WNZYfBN5LJY4O2vC6WokVn5HbparjrU8v83VQD/DLffoZ8uGwKeqt2+E9G8mKHPqRb95/NtFSlmMsaR475i1MJaqLtp9CsYKaM9CluoJS6tbNPPQkx8KFuNVSe9rfz1W2xd5YkRP3T+AHN9YzAw==",
+    },
+    "upload": {
+        16: "eNpjYMAKps9A4Rb9/1+ExC38f+n8/0oE91/RqlVF/wpg/NuFDKtWMRTcRtIB5KMA3PzISAQfxIawQkNhosg6QeyVaxD8tSsZGEq+rVkFBWu+FzMwMBetgoMiZgyPAgBC8DH+",
+        20: "eNpjYMAD3N0xhKz//LFGF/r09+8nVEGrT1/u3/v4xQFVyP7KFSsUwRdAbVeuAA14gRALN2IAiTEYhaPaAhJDB4TEWDxYkMXAXL//fmDOmTNgCswN/R8K5qipgSkwFyYGBdjFQoD++r85FAls/W8OlFn2HwUsBiu3RFZnjiPIAapqTg4=",
+        25: "eNpjYKAAtP9qxyoe8+//vxhs4n/+////B1Mm/Pf/i//P/f8Thyk+u/t/1xR0mdA//2cwdv3vYpzx/08ossRaoDgDUIIBKLMWWULCm5EBLMHA6C2BYT9YAhugXMLQC0PCyxBE3v+vAA3E/9BAVPh/H0S9+q8N4avNUYMwtP+/QpGAA7IlLv3vNEYFXf8vgCSS/2OCRLDOxAvvUMGFBLLSDAD6/nqV",
+        30: "eNq90zEKwjAUxvE4OmWsTkJcPYGDeAKnVsELKEKhN6iog0gv0Ht1luogODno/tdoA1pfXRS/5T3eLwmBEKV+lST5gCmklbjkluUnrOIFHOEAGxn3YxhtJbbY7kO/JXAAO6OsKrOD4FV9cqMeqkyOX9rc0cqp0h3x2oVW5K9aD7uSdsO6LREnN+lBz/UnIlvm4CY6y7TrYV7S5/xAY1FrENs64+1JbhnC1NbmBTFn775scBZxUJzSmK7Wpawm3rc/5wpz0LAN",
+        40: "eNrt1MEKgjAYB3Dtnop4i56ogl7F9xh4qOgdNKijeIroIgOfIewQHaLDHuCfbVNBtunNDv1Pwveb374NtaxfyYzS+QDmPoCn389yVCn6oEfBQ71BrAfypm/gZW7NWXECjrkJCubHQOwaYF37OssAM7l77sREqcoxOaRwHDKVC1nGz0I6y0tZaDrD2vXl7+qLjSJX79pqBER611Y7BQIQ5bKOcwhxhjjtWCO6RO8OjdsDt6mOOSWwEY/r6ospY3WSe1VcCDe5wpizLd8dXIwsaDYxWe00fePt0h71r/0BdZ44Og==",
+    },
     "star": {
         16: "eNplT1sNAzEMM4RAKIRCOAhl0EIYhEAYgwuDo1AIx6Bj0DLwTn1IneaPJI5tRQE6nMMOqVV2rq3pj6y6GfzZRNrpu3QVsgUgNLJc4nmHY9iOcNPDmFYu0Z76Wos0B62DV1370ZfvnYEYgTz1bPG5WaLlmSNNxMjPzFt/zlnCP76xdTus",
         20: "eNp1UFEVxCAMq4RKQAISKmEScMIkzMHmYBJWCTg4HICDHGzA7fHe5ac0pG1aogZmmmFSMjN3AMcsgyrMLBOZhBZKpLAtFX9eQC6pzcB1eiEGEHW7FXbTWFLiCPfu4hC5Vrg3VbuQDT/SITyGOPQVTAp9wxXSPGClwZluc3CKUuZ9+ajWHyTlvfjCzvrpl0NKUBGtsc/IiPcQicjjAkt/LZb+4AtrhF2F",
@@ -1479,24 +1598,6 @@ ICON_MASKS = {
         25: "eNqVUkERwyAQREIkIKEOGgl1kHPQOAAn4CA4aByAA+IAHGzvIDNNpp3J9B6ws2RvbyFKXdb0wmv6wc+Qmr8PIvzoEb/4ARiUluVTj4hsIlaGCdFkxLHxt9K615vg2nARrAKCJjv3HsNsSTMjGOhKbZzRDY2AbBsW2Ug6FhK4YGvegOPvC4INKKxxwKMpSZS29U2wMjjt82Z28UzJsWeHvPMHRTwq2MOzR+VsEZU9/O6R+9Qk2Sr1ZPmUw3p7yhGw6Mk89+RPM+ml9zjez/HeWJmw2dSeIiLZDWm8eI9eCe7ukP54c0UrVrr+mdQbGJq+qQ==",
         30: "eNqNU2G5wyAMRAISnoRKmIRKmIQ5KA6Kg80BOCgOWgfUAXFwL6Fh395rtzU/2i9cyCWXYMxZs0MIg30DdgVspTtGJ4AImI5RIBoTgUOwB/r2/XM+I49DAYlDKMOYMbeYK9Sue89YLsYz3arR/coFeE5Re7vtmLSKm/wdoApcplKmi2kZnRIFo2Fi9dCERrwAd7nJ1N4xqdy+A4smYZjlS1jFWZFYVAab4LZWUODF8Si10uc0fioHbYxeRHlB7ayZszhZM88KM/jYqmI981bVg+EmZNx3FLWjFzUSUfqnxmclLQs+sjS5TYGpw8jztN8nyNGLaEgig4hCzq9Y+nOb89y6UGdzvJOJl7m05vfbTlIMde9eiovR2dMPy/wCu4IPag==",
         40: "eNqdVW2BgzAMnYRKmIQ6oBLOAThYHQwHwwE4aB2Ag+KgOGgd9BLoR7bb1t36p1t45OPlJZxOX5+m+QDEVIAzshrMhf24CtCEeMxbGAeE5lzDxd/h+hA8RGQ+BFkJO+E9vQgslLOqbbDWH/z/Az9U0yoblCCwMeSzHRZfLGOGDcW4Rj7YWmxDhJ3xuZTwxE+ZNjb5ZA3RKBML5/ukz4kpmclYCYXt7dYS8sBhn3E2x7sdOV1pI/vSBPWqb0hVymfJ1WPl27JsITlBxpbse43JoufUj700SaiKQA13l3hm4LGDW9/B9vfcEXbJqSC97kEPgPPPcA+6YTbHtdkQ4xqSniF14GiwkdRRgHMqEykPdp5t5gULn6nYS5eicKKBjAA42RhRfsjeIkOlv0TkvBuGjt+NQv8/XaFOzeUCL7qyB9gIHJsrWpNOqe4TCcz81f1RfTzusLhimehcar/pTmg6l1p0evNaPJvjtehqfbcP5LGpmKvsjX0EOFe1PVT6tlT2ZFwYvrpQd44m9sGKFuL7b8DpF0fv1q4=",
-    },
-    "big_send": {
-        30: "eNq908ENwyAMBVCPwAgdwSOwSTnkHkbwHjkwQzbKBomUAX5xE6qKmFzS5gsJpCchrC+IfpVhOMERGJuYkJPOsMUZ1/dKNi4d0C0WK7IHPBscFEmVlEOtGTdVrpTYUVFybD5710ZuVdd7S32vU1DEbOmMqJsAn2umyZUzIJV+5+8agecRw14jo5GtKbFRSrdBDomPqz/nBdtOs0g=",
-        38: "eNrl1M0RgyAQBeAtgQ6kBDqIJVgCHWgJdCClpAPpwC70KB1slJ8YExa8ccgbjt/MzixvFqB6mmVpioitiCsroRn3zOwGKrCIssyhp3s0c0gqRCVp5hEcCkgWkFckUx4F5Zj6Va1HUR2sTYzkAj4VCJ7ZmUpO+g8lppFW4+TXCOay5avaf8SkVIfYlRUIATfUdwdqqoFSw1tpxK1/JNNviDqU1GImNlZWZpiVZ+W1IaJ5pQP5AhZdDYo=",
-        45: "eNrt00sNhDAQBuCRUAcgAQMklVAJOFgJcFwZSKgDcICFOuDCjUO3hZZXmM5cNiHZ/RMIGb6ktDMAPDfZK2PbcrZzybTFZK2dCp4drc9Y8C1Lb5ahD5bUq327S5N6tZV0t6YidLCwYEjrPNiAg87vsQ424lVrHHu74UW3yGfoXsIJg+q1IA57x4z88Xew6moC152KbY4zgWI/IznyzhfUsdC4gsRW1ZdZS+JrfgkL9zgk8eBE/BeN1zUeb802G5bO3tGWtMeOKpOkRp33ICQeAc/KBzUHjLs=",
-        60: "eNrt18sNhCAQBmBKsIQtwRIsgRIswRIswQ7k4t2bR0qQTqQCWfDFQ+LOkE02m/AfiOB8Gg4OkZCcb2RY1yGRTkpnSqK92tKn0xR8UTx2KBZ7FIcDisEHna8Bjg/KWjO2DINPSnZLEPiip4VjSy8LxY2l1p64ebaLpY498PJspaWu3bF8trUu6cjdkk5f1x82XLUViVn3BiC+xSXbbH9nC654AbVBMddFHGqD4q0rQG1QHLeVWS3TLKmljLQKmI0n27+zwkxfMFqaWmHn20nFSwh9zc5pZ0IVMtR52oijo/c9SwyVfp8oEG8eby2GMgGBgtH8U5KQN7GCvkM=",
-    },
-    "big_recv": {
-        30: "eNrd08EJgCAUBuBGcARHcIHATXKD3EA3aYSOjaXQscNfL3xkZV2qSz+CwscTfGpVvZWmuUEFqGvVgP6Lyt5t6nq5Vw90rB3gD7WReNUFozw2kZiU8NxO4mEdsdRrYsoeRatzZtStoMkicPUIjFwZYNNheJt6mmpep2NlmudztUDhJRrApIdYjuL7KYXvSRl/ipVPf84MrX+zBg==",
-        38: "eNrt1LENhCAUxnFGeCMwghucI9jZuoGMYGkncQFHYATZwDGulA2+i7xT4ol41dncPxQUvwTCSxDi9sgYulYN0PzVbxUNPJlVkRkik1LAREHRBKijKsCM1YJQRI6smHnlURW9GbNFJdCbtUCbQsyefiUQM98RZWP3yQLqxow3Fsj3LKAcsBEleqAXl0qUpfhC7bpZqTOlNqWBuX5Eq2dAs5IOiZxc3zvBXJiD1PYkLW/6IF/ekg2A",
-        45: "eNrt1c8NgjAUBnBGeCOwiR2BEdikbIAbwBYeYQN7N5F68coIz1dssdC/J6PRLyGB8ju8kK+lKD43cIB8O+GUrStErHIxI9z88TdicHCwImzGdodbnJkfj2S6De7oZvTjI2ptsLKh4UForfFiRWhqo584ble94JQ1+kTXOWmN1hGpjWhpv60G7tG25YPZwCW9qR1t25qeS39v4EILV3uGhhZYoGRwx9tm3hh28ksYVG+iWLXKfEupNA9HWWkf3qm8Dvc+aXu7dzJK5e6nASyc/F/Xe/IAFW+M4Q==",
-        60: "eNrt18ENgyAUBmBGYARHcARHYARHcIO6gSPIybPpqTdGkE1gAqmoBUVAIE2TJryDQf0/QYIkApDrG1UzVifSSixVpdlW2jbbbLP9qa0eld0ebri2iiXe2Wy3tG82ESbz/dX2ss38lguND3algvttIzTWdqOiuXlhrLGyO8W3E63xxwbTA95tBNV4s1FU4UkdwqnCunDEysTp1MBeCokg0ImxN0yWBHH1bPZqhNeMY9iXARthqwUvefUJkiwY5nkAidZe2f6dpfK0CKOlzFJj6ZIyhBaTsciRiCx0eNoYR8fT98xjKD/vEzCi5xGak4AwDYEUo/xTklBvGze+Uw==",
-    },
-    "big_group": {
-        30: "eNq9k8sVgyAQRSnBEiwhHTAFuNelC/dSAh2kBOggdhA60A60A+xg4vALOZKTbJK3GZh7+MxjYOw71de7k6pKdMKgqUQRN3NoQyxTSUH+nyretlyV6R4r2kq0j7QvmlWBQBRQvzMTEKG0jDuNiKMf5RsIPCk7fD3TNS9Vg1PX+ajzooNNT2WGcU42XbI+IMM4py4AG05SEd5Cwh4LdLpIqKJOCc2YwQWagWyCZImAoYEFDVHzalMcmV9TSz0+53SmjCUq4/33+F6pScQxEcZJJ7NA+4z89LcerLoV8A==",
-        38: "eNrdlM0RgyAQhS2BEizBDqAEO5AS7EBKSAdSgkdv0oGlQAcvjKj8DBBzTN4JmG9gd9+yTfO9umE6NHQV6IVbonwTAhVvY4BRhwzAKpRyK/XPlFeRakOqLRafm4sxvGY3YxKQjH1qC1Fz+hFFpksbsN0bEmenkZUmyTN5RY8vturi1LpeK+vAElIqG7K4HXtMEUp3YKY0ZiidgZ1Sl8DoMwps4T7rMfk42lM6Np5n2yVqoj4MMaXCxH6bspXQ26GUcqe2cDwZR961dEhJRF6c8r5BuuHGXTv10Rdse3fKu8fz9g3skbwq",
-        45: "eNrtlc0RhCAMhS3BEizBDpYS7GDtYO1Aj3u0g6UD7SB0oB24MxaAHbAw4E9QQQ/uyXcK4ZvMyEtiEPxLuZiVe9hCLFW44QbBjRuWxMC0Bhl7YWZCdsNnYQ7Q8x6Ae2GGHGRuOEFw4ukkwlpDtowcaVPib7jL4Ogx6SXhz3yMVmzKxZ54atcVLlm1UyecrgeVFqNK+p5iuv5aBZOjT3MN/ASATm0JgCrGYAWgNkkniWRjCcVW0VmZSmE36gVcY29kJhS7/Y53mXCP3eI4PsANW3CXa0nTvxZsbsCMwL4pbG0K3V1CeHxKlQoX9JDhxh3mKxqaZEi0ttpZKzr/+/0BkQ1vQw==",
-        60: "eNrtlNENgjAURR2BEboJbCCb0A3on34yglvAX9kANsANyga1qZHQvvfiqyRGxfsBabmHEPruPRw+SnlVL6ryFFJoG0gLNppNNtKUcdnGAjVcdoDswGW9Wy3yyySWXP7Z3bMufKe2PblbEjvCeR7fkaPsGqPXjN8bfYj2IqV1CqmULx6tlCzS+84HV73Wld/Brhu9ru//ar1Dt3zc6JiIloeNjglv+cay1DAbHdPAaHSnc9edgw0yjYyY/gorjo9acvcjevyUpTLBKZgKopRFgjOUMUpZhAEPTPTZpKVEhqcMWdLip6V3U3PRF3ftkdSSlijiimIxy5/dAavDRsdYzLJlnsUM9uc4R6RlQ37dk/C1s4S9QVtEuSrwEu+r55a36Qbh1UZ1",
     },
 }
 
@@ -1667,10 +1768,79 @@ class HostList(tk.Frame):
                 for h, r in self.rows.items()]
 
 
+class ScreenTile(tk.Frame):
+    """Один ПК у сітці: екран, назва, стан. Клац — вибрати, двічі — відкрити."""
+
+    def __init__(self, parent, host, name, on_select, on_open):
+        super().__init__(parent, bg=C["card"], highlightthickness=2, highlightbackground=C["border"], cursor="hand2")
+        self.host, self.name, self.on_select = host, name, on_select
+        self.selected = self.online = self.locked = False
+        self.photo, self.size, self.note = None, (0, 0), "row_connecting"
+        self.cv = tk.Canvas(self, bg=C["trough"], highlightthickness=0, bd=0)
+        self.cv.place(x=px(4), y=px(4))
+        self.name_lbl = tk.Label(self, text=name or host, bg=C["card"], fg=C["text"], font=(FONT, 9, "bold"), anchor="w")
+        self.note_lbl = tk.Label(self, bg=C["card"], fg=C["muted"], font=(FONT, 9), anchor="e")
+        self.note_lbl.place(relx=1, rely=1, x=-px(6), y=-px(3), anchor="se")
+        self.name_lbl.place(x=px(6), rely=1, y=-px(3), anchor="sw")
+        for w in (self, self.cv, self.name_lbl, self.note_lbl):
+            w.bind("<Button-1>", lambda e: self.select(not self.selected))
+            w.bind("<Double-Button-1>", lambda e: (self.select(True), on_open(host)))
+        self._draw()
+
+    def resize(self, width):
+        size = (width - px(12), int((width - px(12)) * 9 / 16))
+        if size != self.size:
+            self.size = size
+            self.cv.config(width=size[0], height=size[1])
+            self._draw()
+
+    def select(self, on):
+        if on != self.selected:
+            self.selected = on
+            self.config(highlightbackground=C["accent"] if on else C["border"])
+            self.on_select()
+
+    def set_state(self, online, note="", name=""):
+        self.online, self.note = online, note
+        if name:
+            self.name = name
+            self.name_lbl.config(text=name)
+        if not online:
+            self.photo = None
+        self._draw()
+
+    def set_note(self, note):
+        self.note = note
+        self._draw()
+
+    def set_image(self, image):
+        self.photo = fit_photo(image, *self.size)
+        self.note = ""
+        self._draw()
+
+    def _draw(self):
+        self.cv.delete("all")
+        w, h = self.size
+        if self.photo:
+            self.cv.create_image(w / 2, h / 2, image=self.photo)
+        elif w:
+            self.cv.create_text(w / 2, h / 2, text=t(self.note) if self.note else "…", fill=C["muted"],
+                                font=(FONT, 9), width=w - 8, justify="center")
+        self.note_lbl.config(image=icon_image("lock", C["accent"], 16) if self.locked else "",
+                             text=t(self.note) if self.photo and self.note else "", compound="right", fg=C["err"])
+
+
+def fit_photo(image, width, height):
+    """Вписує знімок у прямокутник зі збереженням пропорцій."""
+    k = min(width / image.width, height / image.height)
+    size = (max(1, int(image.width * k)), max(1, int(image.height * k)))
+    return ImageTk.PhotoImage(image if size == image.size else image.resize(size, Image.BILINEAR))
+
+
 # ---------------------------------------------------------------- інтерфейс
 
 class App(tk.Tk):
-    def __init__(self, start="home", minimized=False):
+    def __init__(self, start=None, minimized=False):
         super().__init__()
         global LANG, SCALE
         SCALE = max(1.0, min(3.0, self.winfo_fpixels("1i") / 96))
@@ -1697,7 +1867,15 @@ class App(tk.Tk):
         self._set_icon()
         self.container = None
         self.current = None
+        self.file_tab = "send"
+        self.agent = None
+        self.remotes = {}
+        self.shots = {}
+        self.full_view = self.open_dlg = self.lock_win = self.watch_win = None
         self._build(start)
+        self._start_agent()
+        for event in ("<Map>", "<Unmap>"):  # згорнуте вікно не запитує екрани
+            self.bind(event, lambda e: e.widget is self and self._class_views())
         if minimized:
             self.iconify()
         self.after(80, self._poll)
@@ -1720,10 +1898,14 @@ class App(tk.Tk):
         self.lists = {}
         self.container = tk.Frame(self, bg=C["bg"])
         self.container.pack(fill="both", expand=True, padx=26, pady=20)
-        self.screens = {"home": self._home(), "send": self._send_screen(), "recv": self._recv_screen(),
-                        "group": self._group_screen()}
+        self.topbar = tk.Frame(self.container, bg=C["bg"])
+        self.topbar.pack(fill="x", pady=(0, 16))
+        self.banner = tk.Frame(self.container, bg=C["bg"])
+        self.banner.pack(fill="x")
+        self.screens = {"send": self._send_screen(), "recv": self._recv_screen(),
+                        "group": self._group_screen(), "class": self._class_screen()}
         self.current = None
-        self.show(screen)
+        self.show(screen or self._home_name())
         self._render_banner()
         set_titlebar(self, self._dark())
 
@@ -1740,7 +1922,12 @@ class App(tk.Tk):
 
     def _styles(self):
         st = ttk.Style(self)
-        st.theme_use("clam")
+        if sv_ttk:
+            sv_ttk.set_theme("dark" if self._dark() else "light", self)
+            # тема перефарбовує вже створені віджети у свої кольори — тут вони власні
+            self.tk.call("bind", self.winfo_class(), "<<ThemeChanged>>", "")
+        else:
+            st.theme_use("clam")
         st.configure(".", font=(FONT, 10), background=C["bg"], foreground=C["text"])
         st.configure("TLabel", background=C["bg"], foreground=C["text"])
         st.configure("Title.TLabel", font=(FONT, 20, "bold"))
@@ -1750,6 +1937,24 @@ class App(tk.Tk):
         st.configure("Muted.TLabel", background=C["card"], foreground=C["muted"])
         st.configure("Code.TLabel", background=C["card"], foreground=C["accent"], font=(FONT, 38, "bold"))
         st.configure("Status.TLabel", foreground=C["muted"])
+        st.configure("On.TButton", foreground=C["accent"], font=(FONT, 10, "bold"))
+        if sv_ttk:
+            for name in ("TCheckbutton", "TRadiobutton"):
+                st.configure(f"Card.{name}", background=C["card"], foreground=C["text"])
+            st.configure("TEntry", insertcolor=C["text"], foreground=C["text"])
+            st.configure("Tab.Toolbutton", font=(FONT, 10, "bold"), foreground=C["muted"])
+            st.map("Tab.Toolbutton", foreground=[("selected", C["accent"])])
+        else:
+            self._styles_plain(st)
+        st.configure("Banner.TLabel", background=C["soft"], foreground=C["text"], font=(FONT, 10, "bold"))
+        st.configure("Link.TLabel", background=C["card"], foreground=C["accent"])
+        self.option_add("*TCombobox*Listbox.background", C["card"])
+        self.option_add("*TCombobox*Listbox.foreground", C["text"])
+        self.option_add("*TCombobox*Listbox.selectBackground", C["soft"])
+        self.option_add("*TCombobox*Listbox.selectForeground", C["text"])
+
+    def _styles_plain(self, st):
+        """Вигляд без sv-ttk (запуск із коду без додаткових бібліотек)."""
         st.configure("Accent.TButton", background=C["accent"], foreground="white", borderwidth=0,
                      focusthickness=0, padding=(22, 9), font=(FONT, 10, "bold"))
         st.map("Accent.TButton", background=[("disabled", C["accent_off"]), ("active", C["accent_dark"])],
@@ -1767,8 +1972,6 @@ class App(tk.Tk):
                      font=(FONT, 10, "bold"), borderwidth=0, focusthickness=0)
         st.map("Tab.Toolbutton", background=[("selected", C["soft"]), ("active", C["btn_hover"])],
                foreground=[("selected", C["accent"])])
-        st.configure("Banner.TLabel", background=C["soft"], foreground=C["text"], font=(FONT, 10, "bold"))
-        st.configure("Link.TLabel", background=C["card"], foreground=C["accent"])
         st.configure("Accent.Horizontal.TProgressbar", troughcolor=C["trough"], background=C["accent"],
                      bordercolor=C["trough"], lightcolor=C["accent"], darkcolor=C["accent"], thickness=px(10))
         st.configure("TEntry", padding=6, fieldbackground=C["field"], foreground=C["text"],
@@ -1782,10 +1985,6 @@ class App(tk.Tk):
         st.map("Vertical.TScrollbar", background=[("disabled", C["card"]), ("active", C["btn_hover"])],
                lightcolor=[("disabled", C["card"])], darkcolor=[("disabled", C["card"])],
                arrowcolor=[("disabled", C["border"])])
-        self.option_add("*TCombobox*Listbox.background", C["card"])
-        self.option_add("*TCombobox*Listbox.foreground", C["text"])
-        self.option_add("*TCombobox*Listbox.selectBackground", C["soft"])
-        self.option_add("*TCombobox*Listbox.selectForeground", C["text"])
 
     def _set_icon(self):
         ico = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "app.ico"
@@ -1812,48 +2011,47 @@ class App(tk.Tk):
         inner.pack(fill="both", expand=True, padx=20, pady=16)
         return outer, inner
 
-    def _big_icon(self, parent, kind):
-        d = px(56)
-        cv = tk.Canvas(parent, width=d, height=d, bg=C["card"], highlightthickness=0)
-        cv.create_oval(px(2), px(2), d - px(2), d - px(2), fill=C["soft"], outline="")
-        cv.create_image(d / 2, d / 2, image=icon_image("big_" + kind, C["accent"]))
-        return cv
-
-    def _header(self, parent, title):
+    def _tabs(self, parent, active):
+        """Ряд кнопок режиму «Файли» — такий самий, як панель «Кабінету»."""
         row = tk.Frame(parent, bg=C["bg"])
-        row.pack(fill="x", pady=(0, 14))
-        IconButton(row, "back", self._back, tip=t("tip_back")).pack(side="left")
-        ttk.Label(row, text=title, style="Title.TLabel").pack(side="left", padx=(12, 0))
+        row.pack(fill="x", pady=(0, px(12)))
+        for name, icon in (("send", "upload"), ("recv", "download"), ("group", "network")):
+            on = name == active
+            ttk.Button(row, text=t("home_" + name), image=icon_image(icon, C["accent"] if on else C["btn_icon"], 16),
+                       compound="left", style="On.TButton" if on else "TButton",
+                       command=lambda n=name: self._go(n)).pack(side="left", padx=(0, px(6)))
 
-    # ---------- головний екран
-    def _home(self):
-        f = tk.Frame(self.container, bg=C["bg"])
-        top = tk.Frame(f, bg=C["bg"])
-        top.pack(fill="x", pady=(0, 20))
-        ttk.Label(top, text=t("app_name"), style="Title.TLabel").pack(side="left")
-        IconButton(top, "gear", self._settings_dialog, tip=t("tip_settings"), size=38).pack(side="right")
-        self.banner = tk.Frame(f, bg=C["bg"])
-        self.banner.pack(fill="x")
-        row = tk.Frame(f, bg=C["bg"])
-        row.pack(fill="x")
-        row.columnconfigure((0, 1, 2), weight=1, uniform="c")
-        cards = [("send", t("home_send")), ("recv", t("home_recv")), ("group", t("home_group"))]
-        for col, (kind, title) in enumerate(cards):
-            outer, inner = self._card(row)
-            outer.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 6, 0 if col == 2 else 6))
-            icon = self._big_icon(inner, kind)
-            icon.pack(pady=(26, 12))
-            lbl = ttk.Label(inner, text=title, style="H.TLabel")
-            lbl.pack(pady=(0, 22))
-            go = lambda e, k=kind: self.show(k)
-            on = lambda e, o=outer: o.config(highlightbackground=C["accent"])
-            off = lambda e, o=outer: o.config(highlightbackground=C["border"])
-            for w in (outer, inner, icon, lbl):
-                w.bind("<Button-1>", go)
-                w.config(cursor="hand2")
-            outer.bind("<Enter>", on)
-            outer.bind("<Leave>", off)
-        return f
+    def _is_student(self):
+        return bool(self.settings.get("teacher_pub"))
+
+    def _home_name(self):
+        return "class" if classroom and not self._is_student() and self.settings.get("mode") == "class" else "send"
+
+    def _topbar(self):
+        """Спільна верхня панель обох режимів."""
+        for w in self.topbar.winfo_children():
+            w.destroy()
+        self.topbar.columnconfigure((0, 2), weight=1, uniform="side")
+        ttk.Label(self.topbar, text=t("app_name"), style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        IconButton(self.topbar, "gear", self._settings_dialog, tip=t("tip_settings"), size=38).grid(
+            row=0, column=2, sticky="e")
+        if classroom is None or self._is_student():
+            return
+        seg = tk.Frame(self.topbar, bg=C["btn_hover"], padx=px(3), pady=px(3))
+        seg.grid(row=0, column=1)
+        for name, text in (("files", t("mode_files")), ("class", t("mode_class"))):
+            on = (name == "class") == (self.current == "class")
+            lbl = tk.Label(seg, text=text, font=(FONT, 10, "bold" if on else "normal"), padx=px(18), pady=px(6),
+                           bg=C["card"] if on else C["btn_hover"], fg=C["text"] if on else C["muted"],
+                           cursor="arrow" if on else "hand2")
+            lbl.pack(side="left")
+            if not on:
+                lbl.bind("<Button-1>", lambda e, n=name: self._set_mode(n))
+
+    def _set_mode(self, name):
+        if self._go("class" if name == "class" else self.file_tab):
+            self.settings["mode"] = name
+            save_settings(self.settings)
 
     # ---------- список папок і файлів
     def _files_box(self, parent, which, height):
@@ -1925,7 +2123,7 @@ class App(tk.Tk):
     # ---------- екран «Надіслати»
     def _send_screen(self):
         f = tk.Frame(self.container, bg=C["bg"])
-        self._header(f, t("send_title"))
+        self._tabs(f, "send")
 
         outer, c = self._card(f)
         outer.pack(fill="x")
@@ -1974,7 +2172,7 @@ class App(tk.Tk):
     # ---------- екран «Отримати»
     def _recv_screen(self):
         f = tk.Frame(self.container, bg=C["bg"])
-        self._header(f, t("recv_title"))
+        self._tabs(f, "recv")
 
         outer, c = self._card(f)
         outer.pack(fill="x")
@@ -2012,7 +2210,7 @@ class App(tk.Tk):
     # ---------- екран «Розіслати групі»
     def _group_screen(self):
         f = tk.Frame(self.container, bg=C["bg"])
-        self._header(f, t("group_title"))
+        self._tabs(f, "group")
 
         outer, c = self._card(f)
         outer.pack(fill="x")
@@ -2075,6 +2273,9 @@ class App(tk.Tk):
         if self.current:
             self.screens[self.current].pack_forget()
         self.current = name
+        if name != "class":
+            self.file_tab = name
+        self._topbar()
         self.screens[name].pack(fill="both", expand=True)
         if name == "recv":
             self._start_server()
@@ -2082,29 +2283,34 @@ class App(tk.Tk):
             self.after(200, self._discover)
         elif name == "group" and not self.hosts.rows:
             self.after(200, self._group_discover)
+        elif name == "class":
+            self._class_start()
+        self._class_views()
 
-    def _back(self):
-        if self.current == "send" and self.sending:
-            if not messagebox.askyesno(t("app_name"), t("ask_stop_send")):
-                return
-            self.send_cancel.set()
-        if self.current == "group" and self.group_sending:
-            if not messagebox.askyesno(t("app_name"), t("ask_stop_group")):
-                return
-            self.group_cancel.set()
+    def _go(self, name):
+        """Перехід між екранами. Надсилання при цьому триває, а прийом зупиняється. → чи перейшли."""
+        if name == self.current:
+            return True
         if self.current == "recv":
             if self.server and self.server.busy and not messagebox.askyesno(t("app_name"), t("ask_stop_recv")):
-                return
+                return False
             self._stop_server()
-        self.show("home")
+        self.show(name)
+        return True
 
     def _on_close(self):
         if self.sending or self.group_sending or (self.server and self.server.busy):
             if not messagebox.askyesno(t("app_name"), t("ask_close")):
                 return
+        if self.agent and not self._unlock():
+            return
         self.send_cancel.set()
         self.group_cancel.set()
         self._stop_server()
+        if self.agent:
+            self.agent.close()
+        for remote in self.remotes.values():
+            remote.close()
         self.destroy()
 
     # ---------- надсилання
@@ -2367,6 +2573,11 @@ class App(tk.Tk):
         ttk.Checkbutton(body, text=t("autostart"), variable=auto_var,
                         style="Card.TCheckbutton").pack(anchor="w", pady=(6, 0))
 
+        control_var = tk.BooleanVar(value=bool(self.settings.get("control")))
+        if self.settings.get("teacher_pub"):
+            ttk.Checkbutton(body, text=t("control"), variable=control_var,
+                            style="Card.TCheckbutton").pack(anchor="w", pady=(6, 0))
+
         def save():
             global LANG
             new_code = code_var.get().strip()
@@ -2381,11 +2592,14 @@ class App(tk.Tk):
                                  group_code=new_code, autostart=auto_var.get(), locked=lock_var.get())
             save_settings(self.settings)
             set_autostart(auto_var.get())
+            self.settings["control"] = control_var.get()
+            save_settings(self.settings)
+            self._start_agent()
             self.recv_dest = Path(dest_var.get())
             win.destroy()
             if redraw:
                 LANG = lang_var.get()
-                self._build(self.current or "home")
+                self._build(self.current)
             else:
                 self.g_code.set("" if self._locked() else new_code)
                 self.dest_lbl.config(text=str(self.recv_dest))
@@ -2422,6 +2636,15 @@ class App(tk.Tk):
         entry.pack(side="left", fill="x", expand=True)
         entry.bind("<FocusIn>", lambda e: place_var.set("path"))
 
+        control_var = tk.BooleanVar(value=classroom is not None)
+        if classroom:
+            ttk.Label(body, text=t("kit_mode"), style="Bold.TLabel").pack(anchor="w", pady=(16, 6))
+            modes = tk.Frame(body, bg=C["card"])
+            modes.pack(anchor="w")
+            for text, value in ((t("kit_control"), True), (t("kit_files_only"), False)):
+                ttk.Radiobutton(modes, text=text, value=value, variable=control_var,
+                                style="Card.TRadiobutton").pack(side="left", padx=(0, 14))
+
         auto_var, lock_var = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
         ttk.Checkbutton(body, text=t("autostart"), variable=auto_var,
                         style="Card.TCheckbutton").pack(anchor="w", pady=(16, 0))
@@ -2450,10 +2673,12 @@ class App(tk.Tk):
             parent = filedialog.askdirectory(title=t("kit_pick"), parent=win)
             if not parent:
                 return
-            folder = Path(os.path.normpath(parent)) / "PcTransfer"
+            folder = Path(os.path.normpath(parent)) / "PC Class"
             try:
-                write_kit(folder, make_template(code, place, auto_var.get(), lock_var.get()))
-            except OSError as e:
+                public = classroom.public_text(self._teacher_key()) if control_var.get() else ""
+                write_kit(folder, make_template(code, place, auto_var.get(), lock_var.get(),
+                                                public if control_var.get() else ""))
+            except (OSError, ValueError) as e:
                 self._kit_status(t("kit_failed", err=short_err(e)), C["err"])
                 return
             # той самий PIN одразу підставиться вчителю в «Розіслати групі»
@@ -2630,7 +2855,7 @@ class App(tk.Tk):
             if d["ok"]:
                 self._kit_status(t("kit_done"), C["ok"])
             else:
-                self._kit_status(t("kit_no_setup", v="1.5"), C["err"])
+                self._kit_status(t("kit_no_setup", v="2.0"), C["err"])
             if self.kit_btn.winfo_exists():
                 self.kit_btn.state(["!disabled"])
             open_folder(d["folder"])
@@ -2653,6 +2878,476 @@ class App(tk.Tk):
                 w = getattr(self, name, None)
                 if w is not None and w.winfo_exists():
                     w.state(["!disabled"])
+
+    # ---------- режим «Кабінет»: сторона вчителя
+    def _teacher_key(self):
+        return classroom.teacher_key(settings_path().parent)
+
+    def _class_screen(self):
+        f = tk.Frame(self.container, bg=C["bg"])
+        self.tiles = {}
+        if classroom is None:
+            return f
+        bar = tk.Frame(f, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, px(12)))
+        self.c_find = IconButton(bar, "search", self._class_find, tip=t("tip_find"))
+        self.c_find.pack(side="left")
+        for icon, cmd, tip in (("plus", self._class_add, "tip_add_ip"), ("check_all", self._class_all, "tip_select_all"),
+                               ("trash", self._class_remove, "class_remove")):
+            IconButton(bar, icon, cmd, tip=t(tip)).pack(side="left", padx=(px(6), 0))
+        self.c_buttons = {}
+        for name, icon, cmd in (("power", "power", self._class_power), ("lock", "lock", self._class_lock),
+                                ("files", "upload", self._class_files), ("open", "link", self._class_open)):
+            b = ttk.Button(bar, text=t("class_" + name), image=icon_image(icon, C["btn_icon"], 16), compound="left",
+                           command=cmd)
+            b.pack(side="right", padx=(px(6), 0))
+            self.c_buttons[name] = b
+        self.c_status = ttk.Label(f, text="", style="Status.TLabel")
+        self.c_status.pack(side="bottom", anchor="w", pady=(px(8), 0))
+
+        area = tk.Frame(f, bg=C["bg"])
+        area.pack(fill="both", expand=True)
+        self.c_canvas = tk.Canvas(area, bg=C["bg"], highlightthickness=0, height=100)
+        self.c_sb = ttk.Scrollbar(area, orient="vertical", command=self.c_canvas.yview)
+        self.c_canvas.configure(yscrollcommand=self.c_sb.set)
+        self.c_canvas.pack(side="left", fill="both", expand=True)
+        self.c_grid = tk.Frame(self.c_canvas, bg=C["bg"])
+        self.c_canvas.create_window((0, 0), window=self.c_grid, anchor="nw", tags="grid")
+        self.c_canvas.bind("<Configure>", lambda e: self._class_layout())
+        wheel = lambda e: self.c_sb.winfo_ismapped() and self.c_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+        self.c_canvas.bind("<Enter>", lambda e: self.bind_all("<MouseWheel>", wheel))
+        self.c_canvas.bind("<Leave>", lambda e: self.unbind_all("<MouseWheel>"))
+
+        self.c_empty = tk.Frame(area, bg=C["bg"])
+        ttk.Label(self.c_empty, text=t("class_empty"), style="Status.TLabel", font=(FONT, 11)).pack()
+        ttk.Button(self.c_empty, text=t("class_make_kit"), style="Accent.TButton",
+                   command=lambda: self._settings_dialog("kit")).pack(pady=(px(14), 0))
+        for h in self.settings.get("class_hosts", []):
+            if isinstance(h, dict) and h.get("host"):
+                self._class_tile(h["host"], h.get("name", ""))
+        self._class_update()
+        return f
+
+    def _class_tile(self, host, name=""):
+        if host in self.tiles:
+            return
+        tile = self.tiles[host] = ScreenTile(self.c_grid, host, name, self._class_update, self._class_full)
+        remote = self.remotes.get(host)
+        if remote:
+            tile.locked = remote.locked
+            tile.set_state(remote.online, "" if remote.online else "row_connecting")
+            if remote.online and host in self.shots:
+                self.after_idle(lambda: tile.winfo_exists() and tile.size[0] and tile.set_image(self.shots[host]))
+
+    def _class_start(self):
+        """Під'єднується до всіх ПК зі списку, а коли список порожній — шукає."""
+        if not self.tiles:
+            self._class_find()
+        for host in self.tiles:
+            self._class_connect(host)
+        self._class_layout()
+
+    def _class_connect(self, host):
+        if host in self.remotes:
+            return
+        try:
+            key = self._teacher_key()
+        except (OSError, ValueError) as e:
+            self.c_status.config(text=t("error", err=short_err(e)), foreground=C["err"])
+            return
+
+        def ui(kind, h, **d):
+            if kind == "shot" and "data" in d:
+                try:
+                    image = Image.open(io.BytesIO(d.pop("data")))
+                    image.load()
+                except Exception:
+                    return
+                d["image"] = image
+            self.q.put(("class", kind, dict(d, host=h)))
+        remote = self.remotes[host] = classroom.Remote(host, key, ui)
+        remote.start()
+
+    def _class_save(self):
+        self.settings["class_hosts"] = [{"host": h, "name": tile.name} for h, tile in self.tiles.items()]
+        save_settings(self.settings)
+
+    def _class_find(self):
+        self.c_find.state(["disabled"])
+        self.c_status.config(text=t("searching"), foreground=C["muted"])
+
+        def work():
+            try:
+                found = discover(1.5, classroom.FIND_MSG, classroom.PORT)
+            except OSError:
+                found = {}
+            self.q.put(("class", "found", {"found": found}))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _class_add_hosts(self, hosts):
+        for host, name in hosts:
+            self._class_tile(host, name)
+            self._class_connect(host)
+        self._class_save()
+        self._class_layout()
+        self._class_update()
+        self._class_views()
+
+    def _class_add(self):
+        text = simpledialog.askstring(t("tip_add_ip"), t("class_add_prompt"), parent=self)
+        if not text:
+            return
+        try:
+            hosts = [(h, "") for h in expand_hosts(text)]
+            for h, _ in hosts:
+                socket.inet_aton(h)
+        except (ValueError, OSError):
+            hosts = []
+        if not hosts:
+            messagebox.showwarning(t("app_name"), t("warn_ip"), parent=self)
+            return
+        self._class_add_hosts(hosts)
+
+    def _class_chosen(self):
+        return [h for h, tile in self.tiles.items() if tile.selected]
+
+    def _class_all(self):
+        tiles = [x for x in self.tiles.values() if x.online] or list(self.tiles.values())
+        state = not all(x.selected for x in tiles)
+        for x in tiles:
+            x.select(state)
+
+    def _class_remove(self):
+        for host in self._class_chosen():
+            self.tiles.pop(host).destroy()
+            remote = self.remotes.pop(host, None)
+            if remote:
+                remote.close()
+            self.shots.pop(host, None)
+        self._class_save()
+        self._class_layout()
+        self._class_update()
+
+    def _class_update(self):
+        chosen = self._class_chosen()
+        for b in self.c_buttons.values():
+            b.state(["!disabled" if chosen else "disabled"])
+        unlock = bool(chosen) and all(self.tiles[h].locked for h in chosen)
+        self.c_buttons["lock"].config(text=t("class_unlock" if unlock else "class_lock"),
+                                      image=icon_image("unlock" if unlock else "lock", C["btn_icon"], 16))
+        self.c_status.config(text=t("class_selected", n=len(chosen)) if chosen else t("class_hint") if self.tiles else "",
+                             foreground=C["muted"])
+
+    def _class_layout(self):
+        """Підбирає розмір плиток так, щоб усі екрани вмістилися без прокручування."""
+        if self.tiles:
+            self.c_empty.place_forget()
+        else:
+            self.c_empty.place(relx=0.5, rely=0.4, anchor="center")
+            return
+        w, h = self.c_canvas.winfo_width(), self.c_canvas.winfo_height()
+        if w < 50 or self.current != "class":
+            return
+        gap, n, foot, smallest = px(8), len(self.tiles), px(30), px(110)
+
+        def height(tile):
+            return int((tile - px(12)) * 9 / 16) + foot
+        best, cols = 0, 1
+        for c in range(1, n + 1):
+            tile = min((w - gap * (c - 1)) // c, px(460))
+            rows = -(-n // c)
+            if rows * height(tile) + gap * (rows - 1) > h:
+                tile = int(((h - gap * (rows - 1)) / rows - foot) * 16 / 9) + px(12)
+            if tile > best:
+                best, cols = tile, c
+        scroll = best < smallest
+        if scroll:
+            cols = max(1, (w + gap) // (smallest + gap))
+            best = (w - gap * (cols - 1)) // cols
+        for i, tile in enumerate(self.tiles.values()):
+            tile.resize(best)
+            tile.config(width=best, height=height(best))
+            tile.grid(row=i // cols, column=i % cols, padx=(0, gap if i % cols < cols - 1 else 0), pady=(0, gap))
+            tile.grid_propagate(False)
+        rows = -(-n // cols)
+        self.c_canvas.config(scrollregion=(0, 0, w, rows * (height(best) + gap)))
+        if scroll and not self.c_sb.winfo_ismapped():
+            self.c_sb.pack(side="right", fill="y", before=self.c_canvas)
+        elif not scroll and self.c_sb.winfo_ismapped():
+            self.c_sb.pack_forget()
+        self.tile_width = best
+        self._class_views()
+
+    def _class_views(self):
+        """Каже кожному з'єднанню, який знімок потрібен: нічого, мініатюра чи великий екран."""
+        full = self.full_view["host"] if self.full_view else None
+        for host, remote in self.remotes.items():
+            if host == full:
+                remote.set_view((1920, 0.3))
+            elif self.current == "class" and self.state() != "iconic" and host in self.tiles:
+                remote.set_view((max(160, getattr(self, "tile_width", 320)), 2.0))
+            else:
+                remote.set_view(None)
+
+    def _class_do(self, cmd, **args):
+        for host in self._class_chosen():
+            remote = self.remotes.get(host)
+            if remote and remote.online:
+                remote.do(cmd, **args)
+
+    def _class_lock(self):
+        chosen = [h for h in self._class_chosen() if self.tiles[h].online]
+        on = not all(self.tiles[h].locked for h in chosen)
+        for h in chosen:
+            self.tiles[h].locked = on
+            self.tiles[h]._draw()
+        self._class_do("lock", on=on)
+        self._class_update()
+
+    def _class_files(self):
+        """Відкриває «Розіслати групі» з уже позначеними ПК."""
+        chosen = self._class_chosen()
+        for h in chosen:
+            self.hosts.add(h, self.tiles[h].name)
+        for h, row in self.hosts.rows.items():
+            row["var"].set(h in chosen)
+        self._go("group")
+
+    def _class_power(self):
+        menu = tk.Menu(self, tearoff=False, bg=C["card"], fg=C["text"], activebackground=C["soft"],
+                       activeforeground=C["text"], font=(FONT, 10), bd=0)
+        for action in ("restart", "shutdown"):
+            menu.add_command(label=t("class_" + action), command=lambda a=action: self._class_power_do(a))
+        b = self.c_buttons["power"]
+        menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+
+    def _class_power_do(self, action):
+        n = len([h for h in self._class_chosen() if self.tiles[h].online])
+        if n and messagebox.askyesno(t("app_name"), t("ask_" + action, n=n), icon="warning", parent=self):
+            self._class_do("power", action=action)
+
+    def _class_open(self):
+        chosen = [h for h in self._class_chosen() if self.tiles[h].online]
+        if not chosen:
+            return
+        win = tk.Toplevel(self)
+        win.title(t("open_title", n=len(chosen)))
+        win.configure(bg=C["card"])
+        win.resizable(False, False)
+        win.transient(self)
+        body = tk.Frame(win, bg=C["card"])
+        body.pack(padx=px(22), pady=px(18))
+        ttk.Label(body, text=t("open_prompt"), style="Bold.TLabel").pack(anchor="w", pady=(0, px(6)))
+        var = tk.StringVar()
+        entry = ttk.Entry(body, textvariable=var, width=52)
+        entry.pack(fill="x")
+        box = tk.Listbox(body, height=11, activestyle="none", relief="flat", highlightthickness=1,
+                         highlightbackground=C["border"], bg=C["card"], fg=C["text"], selectbackground=C["soft"],
+                         selectforeground=C["text"], font=(FONT, 10), exportselection=False)
+        box.pack(fill="x", pady=(px(10), px(14)))
+        dlg = self.open_dlg = {"win": win, "apps": [], "host": chosen[0]}
+
+        def fill(*_):
+            text = var.get().strip().casefold()
+            box.delete(0, "end")
+            for name in dlg["apps"]:
+                if text in name.casefold():
+                    box.insert("end", name)
+        dlg["fill"] = fill
+        var.trace_add("write", fill)
+
+        def go(*_):
+            text = var.get().strip()
+            if box.curselection():
+                text = box.get(box.curselection()[0])
+            if not text:
+                return
+            kind, value = open_kind(text, dlg["apps"])
+            self._class_do("open", kind=kind, value=value)
+            win.destroy()
+        entry.bind("<Return>", go)
+        box.bind("<Double-Button-1>", go)
+        ttk.Button(body, text=t("class_open"), style="Accent.TButton", command=go).pack(anchor="e")
+        win.bind("<Escape>", lambda e: win.destroy())
+        set_titlebar(win, self._dark())
+        win.geometry(f"+{self.winfo_rootx() + px(120)}+{self.winfo_rooty() + px(90)}")
+        entry.focus_set()
+        win.grab_set()
+        self.remotes[chosen[0]].do("apps")
+
+    def _class_full(self, host):
+        if not self.tiles[host].online:
+            return
+        if self.full_view:
+            self.full_view["win"].destroy()
+        win = tk.Toplevel(self)
+        win.title(f"{self.tiles[host].name or host} — {t('app_name')}")
+        win.configure(bg="#000000")
+        win.geometry(f"{self.winfo_screenwidth() * 4 // 5}x{self.winfo_screenheight() * 4 // 5}+{px(40)}+{px(30)}")
+        cv = tk.Canvas(win, bg="#000000", highlightthickness=0)
+        cv.pack(fill="both", expand=True)
+        view = self.full_view = {"win": win, "cv": cv, "host": host, "image": self.shots.get(host), "photo": None}
+
+        def close(e):
+            if e.widget is win and self.full_view is view:
+                self.full_view = None
+                self._class_views()
+        win.bind("<Destroy>", close)
+        win.bind("<Escape>", lambda e: win.destroy())
+        cv.bind("<Configure>", lambda e: self._class_full_draw())
+        try:
+            win.state("zoomed")
+        except tk.TclError:
+            pass
+        self._class_views()
+
+    def _class_full_draw(self):
+        view = self.full_view
+        if not view or not view["image"]:
+            return
+        cv = view["cv"]
+        w, h = cv.winfo_width(), cv.winfo_height()
+        if w > 10 and h > 10:
+            view["photo"] = fit_photo(view["image"], w, h)
+            cv.delete("all")
+            cv.create_image(w / 2, h / 2, image=view["photo"])
+
+    def _class_event(self, kind, d):
+        if kind == "found":
+            self.c_find.state(["!disabled"])
+            self._class_add_hosts(sorted(d["found"].items(), key=lambda x: (x[1].casefold(), x[0])))
+            self.c_status.config(text=t("found_n", n=len(d["found"])) if d["found"] else t("not_found_group"),
+                                 foreground=C["muted"])
+            return
+        host = d["host"]
+        tile = self.tiles.get(host)
+        if tile is None:
+            return
+        if kind == "state":
+            tile.set_state(d["online"], "" if d["online"] else d.get("error", "row_offline"), d.get("name", ""))
+            if d["online"]:
+                self._class_save()
+            else:
+                self.shots.pop(host, None)
+                if self.full_view and self.full_view["host"] == host:
+                    self.full_view["win"].destroy()
+            self._class_views()
+        elif kind == "shot" and "image" in d:
+            self.shots[host] = d["image"]
+            if tile.size[0] > 0 and self.current == "class":
+                tile.set_image(d["image"])
+            if self.full_view and self.full_view["host"] == host:
+                self.full_view["image"] = d["image"]
+                self._class_full_draw()
+        elif kind == "shot":
+            tile.set_note(d["error"])
+        elif kind == "result":
+            job = d["job"]
+            if job["cmd"] == "apps":
+                dlg = self.open_dlg
+                if dlg and dlg["win"].winfo_exists() and dlg["host"] == host:
+                    dlg["apps"] = [str(a) for a in (d.get("reply") or {}).get("apps", [])]
+                    dlg["fill"]()
+            elif d.get("error"):
+                self.c_status.config(text=f"{tile.name or host}: {t(d['error'])}", foreground=C["err"])
+
+    # ---------- режим «Кабінет»: учнівський ПК
+    def _start_agent(self):
+        if self.agent:
+            self.agent.close()
+            self.agent = None
+            self._agent_event("watch", {"on": False})
+            self._agent_event("lock", {"on": False})
+        public = classroom.load_public(self.settings.get("teacher_pub")) if classroom else None
+        if not (public and self.settings.get("control")):
+            return
+        agent = classroom.Agent(public, lambda kind, **d: self.q.put(("agent", kind, d)))
+        try:
+            agent.start()
+            self.agent = agent
+        except OSError:  # порт зайнятий: програма вже працює в іншому вікні
+            pass
+
+    def _agent_event(self, kind, d):
+        name = "watch_win" if kind == "watch" else "lock_win"
+        win = getattr(self, name)
+        if win and not d["on"]:
+            win.destroy()
+            setattr(self, name, None)
+        elif d["on"] and not win:
+            setattr(self, name, self._watch_window() if kind == "watch" else self._lock_window())
+
+    def _watch_window(self):
+        """Позначка для учня: вчитель зараз бачить екран."""
+        win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        tk.Label(win, text="●  " + t("watching"), bg="#1b1b1b", fg="#ffffff", font=(FONT, 9),
+                 padx=px(12), pady=px(6)).pack()
+        win.update_idletasks()
+        win.geometry(f"+{win.winfo_screenwidth() - win.winfo_reqwidth() - px(12)}"
+                     f"+{win.winfo_screenheight() - win.winfo_reqheight() - px(60)}")
+        return win
+
+    def _lock_window(self):
+        """Закриває всі монітори монстриком, який дрімає. Ctrl+Alt+Del навмисно лишається доступним."""
+        win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        win.protocol("WM_DELETE_WINDOW", lambda: None)
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        x, y, w, h = 0, 0, sw, sh
+        if sys.platform == "win32":
+            metric = ctypes.windll.user32.GetSystemMetrics
+            x, y, w, h = (metric(i) for i in (76, 77, 78, 79))
+        who = monster.sleepy()
+        bg = monster.background(who)
+        win.configure(bg=bg)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        cv = tk.Canvas(win, bg=bg, highlightthickness=0, cursor="none")
+        cv.pack(fill="both", expand=True)
+
+        p = max(4, sh * 6 // 10 // monster.SIZE)  # розмір одного «пікселя»
+        left, top = sw // 2 - x - p * monster.SIZE // 2, sh // 2 - y - p * monster.SIZE // 2 + p * 2
+
+        def cell(cx, cy, cw, color, tag):
+            cv.create_rectangle(left + cx * p, top + cy * p, left + (cx + cw) * p, top + (cy + 1) * p,
+                                fill=color, outline="", tags=tag)
+        shadow = monster.shade(bg)
+        cell(7, 33, 22, shadow, "shadow")
+        cell(9, 34, 18, shadow, "shadow")
+        for cy, row in enumerate(monster.paint(who)):
+            cx = 0
+            while cx < monster.SIZE:
+                end = cx + 1
+                while end < monster.SIZE and row[end] == row[cx]:
+                    end += 1
+                if row[cx]:
+                    cell(cx, cy, end - cx, row[cx], "body")
+                cx = end
+        for n, (zx, zy) in enumerate(((30, 8), (34, 2), (39, -5))):
+            for dy, line in enumerate(monster.Z):
+                for dx, dot in enumerate(line):
+                    if dot == "#":
+                        cell(zx + dx, zy + dy, 1, monster.INK, f"z{n}")
+
+        def breathe(step=0):
+            """Повільне дихання і «z-z-z»."""
+            if not win.winfo_exists():
+                return
+            cv.move("body", 0, p // 2 if step % 2 else -(p // 2))
+            for n in range(3):
+                cv.itemconfigure(f"z{n}", state="normal" if n < step % 4 else "hidden")
+            win.after(1100, breathe, step + 1)
+
+        def hold():
+            if win.winfo_exists():
+                win.attributes("-topmost", True)
+                win.lift()
+                win.focus_force()
+                win.after(250, hold)
+        breathe()
+        hold()
+        return win
 
     # ---------- отримання
     def _start_server(self):
@@ -2734,6 +3429,10 @@ class App(tk.Tk):
     def _event(self, screen, kind, d):
         if screen == "app":
             return self._app_event(kind, d)
+        if screen == "class":
+            return self._class_event(kind, d)
+        if screen == "agent":
+            return self._agent_event(kind, d)
         if screen == "group":
             return self._group_event(kind, d)
         if screen == "send":
@@ -2794,7 +3493,7 @@ def main():
             pass
     applied = apply_template()
     receive = "--receive" in sys.argv[1:] or bool(applied and applied.get("autostart"))
-    App(start="recv" if receive else "home", minimized=receive).mainloop()
+    App(start="recv" if receive else None, minimized=receive).mainloop()
 
 
 if __name__ == "__main__":

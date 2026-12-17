@@ -20,8 +20,8 @@ jobs:
 
       - name: Build pc-transfer.exe
         run: |
-          python -m pip install --upgrade pyinstaller
-          python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." pc_transfer.py
+          python -m pip install --upgrade pyinstaller sv-ttk pillow cryptography
+          python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." --collect-data sv_ttk pc_transfer.py
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -32,22 +32,33 @@ jobs:
           $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0-dev" }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer.iss
 
+      - name: Test screens and commands
+        run: python tests/test_classroom.py
+
       - name: Test the classroom template
         shell: pwsh
         run: |
           python tests/make_kit.py kit
-          Copy-Item Output/PcTransfer-Setup.exe kit/
+          Copy-Item Output/PC-Class-Setup.exe kit/
           cmd /c "kit\install.bat < nul"
           if ($LASTEXITCODE) { throw "install.bat failed: $LASTEXITCODE" }
           python tests/check_kit.py
 
       - uses: actions/upload-artifact@v4
         with:
-          name: PcTransfer-Setup
-          path: Output/PcTransfer-Setup.exe
+          name: PC-Class-Setup
+          path: Output/PC-Class-Setup.exe
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-screens
+          path: |
+            screen.png
+            locked.png
 
       - name: Publish to Releases
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          files: Output/PcTransfer-Setup.exe
+          files: Output/PC-Class-Setup.exe

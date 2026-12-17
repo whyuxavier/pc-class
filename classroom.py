@@ -1,0 +1,445 @@
+"""Режим «Кабінет»: екрани учнівських ПК і прості команди. Без інтерфейсу.
+
+Agent   — працює на учнівському ПК, лише якщо це ввімкнено шаблоном кабінету.
+Remote  — з'єднання вчителя з одним ПК.
+
+Захист. У вчителя є закритий ключ (Ed25519), у шаблон потрапляє тільки відкритий. Кожне з'єднання
+починається з підпису вчителя під одноразовими ключами й адресою ПК, далі все шифрується
+(X25519 + ChaCha20-Poly1305). PIN-код для керування не використовується.
+"""
+
+import base64
+import hashlib
+import io
+import json
+import os
+import queue
+import re
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+PORT = 50507  # TCP — керування, UDP — пошук
+FIND_MSG = b"PCCLASS_FIND_V1"
+MAGIC = b"PCCLASS1"
+MAX_FRAME = 16 * 1024 * 1024
+MAX_SESSIONS = 4
+WATCH_SECONDS = 6      # скільки після останнього знімка показувати позначку «вчитель бачить екран»
+LOCK_GRACE = 10        # через скільки секунд після втрати зв'язку екран розблокується сам
+NO_WINDOW = 0x08000000
+
+
+class ControlError(Exception):
+    """Текст — ключ перекладу."""
+
+
+# ---------------------------------------------------------------- ключі
+
+def _raw_public(key):
+    return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
+def teacher_key(folder):
+    """Закритий ключ учителя; створюється під час першого використання."""
+    path = Path(folder) / "teacher.key"
+    try:
+        return Ed25519PrivateKey.from_private_bytes(base64.b64decode(path.read_text().strip(), validate=True))
+    except FileNotFoundError:
+        pass
+    key = Ed25519PrivateKey.generate()
+    raw = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                            serialization.NoEncryption())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(base64.b64encode(raw).decode())
+    return key
+
+
+def public_text(key):
+    return base64.b64encode(_raw_public(key.public_key())).decode()
+
+
+def load_public(text):
+    """Відкритий ключ із налаштувань або None."""
+    try:
+        return Ed25519PublicKey.from_public_bytes(base64.b64decode(text, validate=True))
+    except (ValueError, TypeError):
+        return None
+
+
+# ---------------------------------------------------------------- захищений канал
+
+def _recv_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        part = sock.recv(min(65536, n - len(buf)))
+        if not part:
+            raise ConnectionError("closed")
+        buf += part
+    return bytes(buf)
+
+
+def _signed_part(eph_agent, nonce, eph_teacher, host):
+    return b"PC Class control v1\0" + eph_agent + nonce + eph_teacher + host.encode()
+
+
+class Channel:
+    """Повідомлення: JSON і необов'язкові двійкові дані (знімок)."""
+
+    def __init__(self, sock, shared, nonce, is_teacher):
+        keys = HKDF(hashes.SHA256(), 64, nonce, b"PC Class keys v1").derive(shared)
+        to_agent, to_teacher = ChaCha20Poly1305(keys[:32]), ChaCha20Poly1305(keys[32:])
+        self.sock = sock
+        self.tx, self.rx = (to_agent, to_teacher) if is_teacher else (to_teacher, to_agent)
+        self.n_tx = self.n_rx = 0
+
+    def send(self, obj, data=b""):
+        head = json.dumps(obj, ensure_ascii=False).encode()
+        body = self.tx.encrypt(self.n_tx.to_bytes(12, "big"), struct.pack("!I", len(head)) + head + data, None)
+        self.n_tx += 1
+        self.sock.sendall(struct.pack("!I", len(body)) + body)
+
+    def recv(self):
+        size = struct.unpack("!I", _recv_exact(self.sock, 4))[0]
+        if not 20 <= size <= MAX_FRAME:
+            raise ConnectionError("bad frame")
+        body = self.rx.decrypt(self.n_rx.to_bytes(12, "big"), _recv_exact(self.sock, size), None)
+        self.n_rx += 1
+        head = struct.unpack("!I", body[:4])[0]
+        obj = json.loads(body[4:4 + head].decode())
+        if not isinstance(obj, dict):
+            raise ConnectionError("bad message")
+        return obj, body[4 + head:]
+
+
+def open_as_teacher(sock, key):
+    sock.sendall(MAGIC)
+    hello = _recv_exact(sock, 64)
+    eph = X25519PrivateKey.generate()
+    mine = _raw_public(eph.public_key())
+    host = sock.getpeername()[0]
+    sock.sendall(mine + key.sign(_signed_part(hello[:32], hello[32:], mine, host)))
+    shared = eph.exchange(X25519PublicKey.from_public_bytes(hello[:32]))
+    return Channel(sock, shared, hello[32:], True)
+
+
+def open_as_agent(sock, teacher_public):
+    if _recv_exact(sock, len(MAGIC)) != MAGIC:
+        raise ConnectionError("bad magic")
+    eph = X25519PrivateKey.generate()
+    mine, nonce = _raw_public(eph.public_key()), os.urandom(32)
+    sock.sendall(mine + nonce)
+    answer = _recv_exact(sock, 96)
+    # адреса в підписі не дає іншому ПК переслати чуже з'єднання сюди
+    teacher_public.verify(answer[32:], _signed_part(mine, nonce, answer[:32], sock.getsockname()[0]))
+    return Channel(sock, eph.exchange(X25519PublicKey.from_public_bytes(answer[:32])), nonce, False)
+
+
+# ---------------------------------------------------------------- дії на учнівському ПК
+
+def grab_screen():
+    from PIL import ImageGrab
+    return ImageGrab.grab()
+
+
+def make_shot(width, quality):
+    """Знімок головного екрана у JPEG."""
+    from PIL import Image
+    try:
+        img = grab_screen()
+    except OSError:  # вікно входу або запит прав адміністратора Windows показувати не дає
+        raise ControlError("err_screen")
+    img = img.convert("RGB")
+    if img.width > width:
+        img = img.resize((width, max(1, round(img.height * width / img.width))), Image.BILINEAR, reducing_gap=2.0)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=quality)
+    return out.getvalue()
+
+
+SKIP_APPS = re.compile(r"uninstall|видал|деінстал|readme|help|довідка|website|release notes|documentation", re.I)
+
+
+def list_apps():
+    """Програми з меню «Пуск»: назва → ярлик."""
+    apps = {}
+    for var in ("ProgramData", "APPDATA"):
+        base = os.environ.get(var)
+        if not base:
+            continue
+        root = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        for link in root.rglob("*.lnk"):
+            if not SKIP_APPS.search(link.stem):
+                apps.setdefault(link.stem, str(link))
+    return apps
+
+
+def open_target(kind, value):
+    value = str(value or "").strip()
+    if not value or len(value) > 2000:
+        raise ControlError("err_open")
+    if kind == "url":
+        if not re.match(r"https?://[^\s]+$", value, re.I):
+            raise ControlError("err_open")
+        target = value
+    else:
+        by_name = {name.casefold(): path for name, path in list_apps().items()}
+        target = by_name.get(value.casefold(), value)
+    try:
+        os.startfile(target)
+    except (OSError, AttributeError):
+        raise ControlError("err_open")
+
+
+def power(action):
+    flag = {"shutdown": "/s", "restart": "/r"}.get(action)
+    if not flag:
+        raise ControlError("err_command")
+    exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "shutdown.exe"
+    subprocess.Popen([str(exe), flag, "/t", "3"], creationflags=NO_WINDOW if sys.platform == "win32" else 0)
+
+
+class Agent:
+    """Приймає команди вчителя. ui(kind, **d): "watch" on=…, "lock" on=…"""
+
+    def __init__(self, teacher_public, ui, port=PORT, bind=""):
+        self.public, self.ui, self.port, self.bind = teacher_public, ui, port, bind
+        self.stop = threading.Event()
+        self.guard = threading.Lock()
+        self.sessions = 0
+        self.locks = set()
+        self.last_shot = 0.0
+        self.shown = {"watch": False, "lock": False}
+        self.tcp = self.udp = None
+
+    def start(self):
+        self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform != "win32":
+            self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self.tcp.bind((self.bind, self.port))
+        except OSError:
+            self.tcp.close()
+            raise
+        self.tcp.listen(8)
+        self.tcp.settimeout(0.5)
+        threading.Thread(target=self._accept, daemon=True).start()
+        threading.Thread(target=self._refresh_loop, daemon=True).start()
+        try:
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.udp.bind((self.bind, self.port))
+            self.udp.settimeout(0.5)
+            threading.Thread(target=self._answer_find, daemon=True).start()
+        except OSError:
+            self.udp = None
+
+    def close(self):
+        self.stop.set()
+        for s in (self.tcp, self.udp):
+            if s:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    def _answer_find(self):
+        reply = json.dumps({"name": socket.gethostname()}, ensure_ascii=False).encode()
+        while not self.stop.is_set():
+            try:
+                data, addr = self.udp.recvfrom(256)
+                if data == FIND_MSG:
+                    self.udp.sendto(reply, addr)
+            except socket.timeout:
+                continue
+            except OSError:
+                if self.stop.wait(0.2):  # Windows повертає помилку, якщо відправник уже закрив порт
+                    break
+
+    def _accept(self):
+        while not self.stop.is_set():
+            try:
+                conn, _addr = self.tcp.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with self.guard:
+                busy = self.sessions >= MAX_SESSIONS
+                self.sessions += not busy
+            if busy:
+                conn.close()
+            else:
+                threading.Thread(target=self._session, args=(conn,), daemon=True).start()
+
+    def _session(self, conn):
+        sid = object()
+        try:
+            with conn:
+                conn.settimeout(5)
+                channel = open_as_agent(conn, self.public)
+                channel.send({"name": socket.gethostname()})
+                conn.settimeout(30)
+                while not self.stop.is_set():
+                    request, _ = channel.recv()
+                    try:
+                        reply, data = self._run(request, sid)
+                    except ControlError as e:
+                        reply, data = {"error": str(e)}, b""
+                    except Exception:
+                        reply, data = {"error": "err_command"}, b""
+                    channel.send(reply, data)
+        except (OSError, ValueError, InvalidSignature, InvalidTag):
+            pass
+        finally:
+            with self.guard:
+                self.sessions -= 1
+            if sid in self.locks:
+                threading.Timer(LOCK_GRACE, self._unlock, (sid,)).start()
+
+    def _unlock(self, sid):
+        self.locks.discard(sid)
+        self._refresh()
+
+    def _run(self, request, sid):
+        cmd = request.get("cmd")
+        if cmd == "shot":
+            width = max(120, min(int(request.get("width", 400)), 3840))
+            data = make_shot(width, max(30, min(int(request.get("quality", 60)), 90)))
+            self.last_shot = time.monotonic()
+            self._refresh()
+            digest = hashlib.sha256(data).hexdigest()[:16]
+            if digest == request.get("have"):
+                return {"same": True}, b""
+            return {"digest": digest}, data
+        if cmd == "ping":
+            return {}, b""
+        if cmd == "apps":
+            return {"apps": sorted(list_apps(), key=str.casefold)}, b""
+        if cmd == "open":
+            open_target(request.get("kind"), request.get("value"))
+            return {}, b""
+        if cmd == "lock":
+            (self.locks.add if request.get("on") else self.locks.discard)(sid)
+            self._refresh()
+            return {}, b""
+        if cmd == "power":
+            power(request.get("action"))
+            return {}, b""
+        raise ControlError("err_command")
+
+    def _refresh_loop(self):
+        while not self.stop.wait(1):
+            self._refresh()
+
+    def _refresh(self):
+        now = {"watch": bool(self.last_shot) and time.monotonic() - self.last_shot < WATCH_SECONDS,
+               "lock": bool(self.locks)}
+        with self.guard:
+            changed = [k for k in now if now[k] != self.shown[k]]
+            self.shown = now
+        for k in changed:
+            self.ui(k, on=now[k])
+
+
+# ---------------------------------------------------------------- сторона вчителя
+
+class Remote(threading.Thread):
+    """Тримає з'єднання з одним ПК. ui(kind, host, **d): "state", "shot", "result"."""
+
+    def __init__(self, host, key, ui, port=PORT):
+        super().__init__(daemon=True)
+        self.host, self.key, self.ui, self.port = host, key, ui, port
+        self.view = None       # (ширина, пауза між знімками) або None, якщо дивитися не треба
+        self.locked = False    # після повторного з'єднання блокування відновлюється
+        self.online = False
+        self.jobs = queue.Queue()
+        self.stopped = threading.Event()
+        self.wake = threading.Event()
+
+    def set_view(self, view):
+        if view != self.view:
+            self.view = view
+            self.wake.set()
+
+    def do(self, cmd, **args):
+        if cmd == "lock":
+            self.locked = args["on"]
+        self.jobs.put(dict(args, cmd=cmd))
+        self.wake.set()
+
+    def close(self):
+        self.stopped.set()
+        self.wake.set()
+
+    def run(self):
+        while not self.stopped.is_set():
+            error = "row_offline"
+            try:
+                with socket.create_connection((self.host, self.port), timeout=4) as sock:
+                    sock.settimeout(10)
+                    channel = open_as_teacher(sock, self.key)
+                    try:
+                        name = channel.recv()[0].get("name", "")
+                    except (OSError, InvalidTag):  # ПК розірвав зв'язок: у нього ключ іншого вчителя
+                        error = "row_denied"
+                        raise
+                    self.online = True
+                    self.ui("state", self.host, online=True, name=str(name)[:60])
+                    self._serve(channel)
+            except (OSError, ValueError, InvalidTag):
+                pass
+            self.online = False
+            if self.stopped.is_set():
+                break
+            self.ui("state", self.host, online=False, error=error)
+            while not self.jobs.empty():  # старі команди після повторного з'єднання не виконуються
+                job = self.jobs.get_nowait()
+                self.ui("result", self.host, job=job, error="row_offline")
+            self.wake.clear()
+            self.stopped.wait(4)
+
+    def _serve(self, channel):
+        have, last, last_view = "", 0.0, None
+        if self.locked:
+            channel.send({"cmd": "lock", "on": True})
+            channel.recv()
+        while not self.stopped.is_set():
+            while not self.jobs.empty():
+                job = self.jobs.get_nowait()
+                channel.send(job)
+                reply, _ = channel.recv()
+                self.ui("result", self.host, job=job, error=reply.get("error"), reply=reply)
+            view = self.view
+            if view != last_view:
+                have, last, last_view = "", 0.0, view
+            pause = view[1] if view else 5
+            left = last + pause - time.monotonic()
+            if left > 0:
+                self.wake.wait(left)
+                self.wake.clear()
+                continue
+            if view:
+                channel.send({"cmd": "shot", "width": view[0], "have": have, "quality": 75 if view[0] > 900 else 60})
+                reply, data = channel.recv()
+                if reply.get("error"):
+                    have = ""
+                    self.ui("shot", self.host, error=reply["error"])
+                elif data:
+                    have = reply.get("digest", "")
+                    self.ui("shot", self.host, data=data)
+            else:
+                channel.send({"cmd": "ping"})
+                channel.recv()
+            last = time.monotonic()

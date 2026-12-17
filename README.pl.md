@@ -1,10 +1,10 @@
-# Przenoszenie danych
+# PC Class
 
 [English](README.md) · [Українська](README.uk.md) · **Polski**
 
-Mała aplikacja dla Windows, która przenosi foldery i pliki między komputerami w sieci lokalnej (Wi-Fi lub kabel): ze starego laptopa na nowy komputer albo z laptopa nauczyciela od razu na wszystkie komputery w pracowni.
+Dawniej PC-Transfer. Mała aplikacja dla Windows, która pokazuje ekrany komputerów w pracowni, otwiera na nich linki i programy oraz przenosi foldery i pliki między komputerami w sieci lokalnej (Wi-Fi lub kabel): ze starego laptopa na nowy komputer albo z laptopa nauczyciela od razu na wszystkie komputery w pracowni.
 
-![Ekran główny](screenshots/home.png)
+![Pracownia](screenshots/classroom.png)
 
 ## Możliwości
 
@@ -30,19 +30,20 @@ Mała aplikacja dla Windows, która przenosi foldery i pliki między komputerami
 
 ## Instalacja
 
-1. Pobierz **PcTransfer-Setup.exe** ze strony [Releases](https://github.com/whyuxavier/pc-transfer/releases).
+1. Pobierz **PC-Class-Setup.exe** ze strony [Releases](https://github.com/whyuxavier/pc-transfer/releases).
 2. Uruchom go na każdym komputerze. Prawa administratora nie są potrzebne.
-3. Otwórz **Przenoszenie danych** z pulpitu lub menu Start.
+3. Otwórz **PC Class** z pulpitu lub menu Start.
 
 Windows może pokazać ostrzeżenie SmartScreen, bo aplikacja nie ma podpisu cyfrowego. Kliknij **Więcej informacji → Uruchom mimo to**.
 
-Aby odinstalować, użyj Ustawienia → Aplikacje → Przenoszenie danych.
+Aby odinstalować, użyj Ustawienia → Aplikacje → PC Class.
 
 ### Uruchomienie bez instalacji
 
-Wymagany jest [Python 3.9+](https://www.python.org/downloads/) z zaznaczoną opcją **Add Python to PATH**. Dodatkowe pakiety nie są potrzebne:
+Wymagany jest [Python 3.9+](https://www.python.org/downloads/) z zaznaczoną opcją **Add Python to PATH**. Bez dodatkowych pakietów działa tylko przesyłanie plików:
 
 ```
+pip install sv-ttk pillow cryptography
 python pc_transfer.py
 ```
 
@@ -63,7 +64,7 @@ Domyślnie pliki zapisują się w `Przeniesione dane\<nazwa starego komputera>` 
 
 Aby nie ustawiać każdego komputera osobno:
 
-1. Na swoim laptopie otwórz **Ustawienia → Szablon dla pracowni**, ustaw kod PIN i folder na pliki, kliknij **Utwórz…** i wybierz pendrive. W folderze `PcTransfer` pojawią się instalator, `install.bat` i plik ustawień.
+1. Na swoim laptopie otwórz **Ustawienia → Szablon dla pracowni**, ustaw kod PIN i folder na pliki, wybierz „Tylko pliki” lub „Pliki i sterowanie”, kliknij **Utwórz…** i wybierz pendrive. W folderze `PC Class` pojawią się instalator, `install.bat` i plik ustawień.
 2. Na każdym komputerze uruchom `install.bat`. Program zainstaluje się bez okien instalatora, przejmie ustawienia i od razu będzie czekał na pliki.
 
 Przy pierwszej instalacji Windows raz poprosi o zgodę administratora, aby dodać program do zapory. Instaluj na koncie Windows, z którego korzystają uczniowie. Aby zmienić PIN na wszystkich komputerach, utwórz nowy szablon i ponownie uruchom `install.bat`.
@@ -82,6 +83,25 @@ Plik ustawień zawiera kod PIN, więc nie zostawiaj pendrive'a uczniom. Ochrona 
 
 Jak to działa: laptop wysyła dane tylko do pierwszego komputera. Ten dzieli pozostałą listę na pół i przekazuje pliki kolejnym dwóm komputerom, i tak dalej. Wi-Fi przenosi dane raz, a reszta idzie z prędkością kabla LAN. Jeśli komputer jest wyłączony albo ma inny kod, otrzymuje błąd, a pozostałe i tak dostają pliki.
 
+## Tryb „Pracownia”
+
+Przełącznik u góry: **Pliki** to samo przesyłanie, **Pracownia** pokazuje ekrany wszystkich komputerów i proste polecenia.
+
+- Wszystkie ekrany naraz; dwukrotne kliknięcie otwiera ekran w pełnym rozmiarze (tylko podgląd)
+- **Otwórz**: link w przeglądarce lub program z listy na wybranych komputerach
+- **Pliki**: wyślij na wybrane komputery
+- **Zablokuj**: ekran zakrywa losowy drzemiący pikselowy potworek
+- **Zasilanie**: uruchom ponownie lub wyłącz
+
+Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pracowni) z opcją **Pliki i sterowanie**. Przy opcji „Tylko pliki” ekran nigdy nie jest przesyłany.
+
+### Prywatność i bezpieczeństwo
+
+- Gdy nauczyciel patrzy, uczeń widzi napis „Nauczyciel widzi ekran”. Poinformuj uczniów i rodziców, że w pracowni działa taki program.
+- Sterować można tylko z komputera, na którym utworzono szablon: klucz nauczyciela jest w `%APPDATA%\PcTransfer\teacher.key` i nie trafia na pendrive. Nie udostępniaj tego pliku. Jeśli zginie, utwórz nowy szablon i zainstaluj go na wszystkich komputerach.
+- Ekrany i polecenia są szyfrowane. Pliki są przesyłane bez szyfrowania.
+- Blokada pomaga zwrócić uwagę, ale nie jest zabezpieczeniem: Ctrl+Alt+Del działa. Po utracie połączenia ekran odblokuje się sam po około 10–40 sekundach.
+
 ## Ustawienia
 
 | Ustawienie | Opis |
@@ -95,7 +115,7 @@ Jak to działa: laptop wysyła dane tylko do pierwszego komputera. Ten dzieli po
 
 Ustawienia są zapisywane w `%APPDATA%\PcTransfer\settings.json`.
 
-Karta **O programie** pokazuje wersję i autora, linki do GitHuba oraz przycisk sprawdzania aktualizacji. Aplikacja sprawdza aktualizacje też samodzielnie (najwyżej co 6 godzin) i pokazuje baner na ekranie głównym.
+Karta **O programie** pokazuje wersję i autora, linki do GitHuba oraz przycisk sprawdzania aktualizacji. Aplikacja sprawdza aktualizacje też samodzielnie (najwyżej co 6 godzin) i pokazuje baner u góry okna.
 
 ## Uwagi o sieci
 
@@ -143,14 +163,14 @@ git tag v1.2.0
 git push --tags
 ```
 
-GitHub Actions zbuduje `PcTransfer-Setup.exe` i dołączy go do wydania. Aby przetestować kompilację bez wydania, otwórz **Actions → Build installer → Run workflow** (plik pojawi się w sekcji Artifacts).
+GitHub Actions zbuduje `PC-Class-Setup.exe` i dołączy go do wydania. Aby przetestować kompilację bez wydania, otwórz **Actions → Build installer → Run workflow** (plik pojawi się w sekcji Artifacts).
 
 ### Lokalnie
 
 1. Zainstaluj Python i [Inno Setup 6](https://jrsoftware.org/isdl.php) (lub `winget install JRSoftware.InnoSetup`).
 2. Uruchom `build.bat`.
 
-Wynik: `dist\pc-transfer.exe` (aplikacja) i `Output\PcTransfer-Setup.exe` (instalator).
+Wynik: `dist\pc-transfer.exe` (aplikacja) i `Output\PC-Class-Setup.exe` (instalator).
 
 Niektóre programy antywirusowe podejrzewają pliki wykonywalne zbudowane przez PyInstaller. W takim wypadku dodaj plik do wyjątków.
 
@@ -158,15 +178,18 @@ Niektóre programy antywirusowe podejrzewają pliki wykonywalne zbudowane przez 
 
 - Przesyłanie plików: TCP, port `50505`
 - Wyszukiwanie: rozgłoszenie UDP, port `50506`
-- Dane nie są szyfrowane, więc używaj aplikacji tylko we własnej, zaufanej sieci
+- Ekrany i polecenia: TCP i UDP, port `50507`, Ed25519 + X25519 + ChaCha20-Poly1305
+- Pliki nie są szyfrowane, więc używaj aplikacji tylko we własnej, zaufanej sieci
 - Pliki systemowe `desktop.ini` i `Thumbs.db` nie są przesyłane
-- Tylko biblioteka standardowa Pythona (tkinter, socket), jeden plik `pc_transfer.py`
+- Python: `pc_transfer.py` (aplikacja), `classroom.py` (ekrany i polecenia) i `monster.py` (potworki)
 
 ## Pliki repozytorium
 
 | Plik | Przeznaczenie |
 |---|---|
 | `pc_transfer.py` | Aplikacja |
+| `classroom.py` | Ekrany i polecenia, szyfrowanie |
+| `monster.py` | Drzemiące pikselowe potworki na zablokowanym ekranie |
 | `app.ico` | Ikona aplikacji i instalatora |
 | `installer.iss` | Skrypt instalatora Inno Setup |
 | `build.bat` | Lokalna kompilacja pliku .exe i instalatora |

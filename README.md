@@ -1,10 +1,10 @@
-# Data Transfer
+# PC Class
 
 **English** · [Українська](README.uk.md) · [Polski](README.pl.md)
 
-A small Windows app for moving folders and files between computers on a local network (Wi-Fi or Ethernet): from an old laptop to a new PC, or from a teacher's laptop to every computer in a classroom at once.
+Formerly PC-Transfer. A small Windows app that shows the screens of classroom PCs, opens links and programs on them and moves folders and files between computers on a local network (Wi-Fi or Ethernet): from an old laptop to a new PC, or from a teacher's laptop to every computer in a classroom at once.
 
-![Home screen](screenshots/home.png)
+![Classroom](screenshots/classroom.png)
 
 ## Features
 
@@ -30,19 +30,20 @@ A small Windows app for moving folders and files between computers on a local ne
 
 ## Installation
 
-1. Download **PcTransfer-Setup.exe** from [Releases](https://github.com/whyuxavier/pc-transfer/releases).
+1. Download **PC-Class-Setup.exe** from [Releases](https://github.com/whyuxavier/pc-transfer/releases).
 2. Run it on every computer. No administrator rights are required.
-3. Open **Data Transfer** from the desktop or the Start menu.
+3. Open **PC Class** from the desktop or the Start menu.
 
 Windows may show a SmartScreen warning because the app is not digitally signed. Click **More info → Run anyway**.
 
-To uninstall, use Settings → Apps → Data Transfer.
+To uninstall, use Settings → Apps → PC Class.
 
 ### Running without installing
 
-Requires [Python 3.9+](https://www.python.org/downloads/) with **Add Python to PATH** checked. No extra packages are needed:
+Requires [Python 3.9+](https://www.python.org/downloads/) with **Add Python to PATH** checked. Without extra packages only file transfer works:
 
 ```
+pip install sv-ttk pillow cryptography
 python pc_transfer.py
 ```
 
@@ -63,7 +64,7 @@ By default, files are saved to `Transferred data\<old PC name>` in the user fold
 
 To avoid setting up every PC by hand:
 
-1. On your laptop, open **Settings → Classroom template**, set the PIN and the folder for files, click **Create…** and choose a USB drive. The `PcTransfer` folder will contain the installer, `install.bat` and a settings file.
+1. On your laptop, open **Settings → Classroom template**, set the PIN and the folder for files, choose “Files only” or “Files and control”, click **Create…** and choose a USB drive. The `PC Class` folder will contain the installer, `install.bat` and a settings file.
 2. Run `install.bat` on every PC. The app installs without installer windows, takes the settings and starts waiting for files.
 
 On the first install Windows asks for administrator permission once, to add the app to the firewall. Install under the Windows account that students use. To change the PIN on all PCs, create a new template and run `install.bat` again.
@@ -82,6 +83,25 @@ The settings file contains the PIN, so do not leave the drive with students. Set
 
 How it works: the laptop sends the data to the first PC only. That PC splits the remaining list in two and forwards the files to two more PCs, and so on. Your Wi-Fi carries the data once, and the rest travels at wired LAN speed. If a PC is off or has a different code, it is marked with an error and the others still receive the files.
 
+## Classroom mode
+
+The switch at the top: **Files** is transfer only, **Classroom** shows the screens of all PCs and simple commands.
+
+- All screens at once; double-click opens one at full size (view only)
+- **Open**: a link in the browser or a program from the list on the selected PCs
+- **Files**: send to the selected PCs
+- **Lock**: the screen is covered by a random dozing pixel monster
+- **Power**: restart or shut down
+
+To make PCs appear here, install a [template](#classroom-template) with **Files and control** on them. With "Files only" the screen is never transmitted.
+
+### Privacy and security
+
+- While the teacher is watching, the student sees a "The teacher can see this screen" label. Let students and parents know that the classroom uses such a program.
+- Only the PC where the template was created can control the others: the teacher's key is stored in `%APPDATA%\PcTransfer\teacher.key` and is never copied to the USB drive. Do not share this file. If it is lost, create a new template and install it on all PCs.
+- Screens and commands are encrypted. Files are transferred without encryption.
+- Locking helps get attention but is not a security barrier: Ctrl+Alt+Del works. If the connection to the laptop is lost, the screen unlocks by itself in about 10–40 seconds.
+
 ## Settings
 
 | Setting | Description |
@@ -95,7 +115,7 @@ How it works: the laptop sends the data to the first PC only. That PC splits the
 
 Settings are stored in `%APPDATA%\PcTransfer\settings.json`.
 
-The **About** tab shows the version and author, links to GitHub and a button to check for updates. The app also checks for updates on its own (at most every 6 hours) and shows a banner on the home screen.
+The **About** tab shows the version and author, links to GitHub and a button to check for updates. The app also checks for updates on its own (at most every 6 hours) and shows a banner at the top of the window.
 
 ## Network notes
 
@@ -143,14 +163,14 @@ git tag v1.2.0
 git push --tags
 ```
 
-GitHub Actions builds `PcTransfer-Setup.exe` and attaches it to the release. To test a build without a release, open **Actions → Build installer → Run workflow** (the file appears under Artifacts).
+GitHub Actions builds `PC-Class-Setup.exe` and attaches it to the release. To test a build without a release, open **Actions → Build installer → Run workflow** (the file appears under Artifacts).
 
 ### Locally
 
 1. Install Python and [Inno Setup 6](https://jrsoftware.org/isdl.php) (or `winget install JRSoftware.InnoSetup`).
 2. Run `build.bat`.
 
-Result: `dist\pc-transfer.exe` (the app) and `Output\PcTransfer-Setup.exe` (the installer).
+Result: `dist\pc-transfer.exe` (the app) and `Output\PC-Class-Setup.exe` (the installer).
 
 Some antivirus programs are suspicious of executables built with PyInstaller. If that happens, add the file to exclusions.
 
@@ -158,15 +178,18 @@ Some antivirus programs are suspicious of executables built with PyInstaller. If
 
 - File transfer: TCP, port `50505`
 - Discovery: UDP broadcast, port `50506`
-- Data is not encrypted, so use the app only on your own trusted network
+- Screens and commands: TCP and UDP, port `50507`, Ed25519 + X25519 + ChaCha20-Poly1305
+- Files are not encrypted, so use the app only on your own trusted network
 - Service files `desktop.ini` and `Thumbs.db` are not transferred
-- Python with the standard library only (tkinter, socket), a single file `pc_transfer.py`
+- Python: `pc_transfer.py` (the app), `classroom.py` (screens and commands) and `monster.py` (monsters)
 
 ## Repository files
 
 | File | Purpose |
 |---|---|
 | `pc_transfer.py` | The app |
+| `classroom.py` | Screens and commands, encryption |
+| `monster.py` | Dozing pixel monsters for locked screens |
 | `app.ico` | App and installer icon |
 | `installer.iss` | Inno Setup installer script |
 | `build.bat` | Local build of the .exe and the installer |
