@@ -62,9 +62,11 @@ wait(lambda: Image.open(io.BytesIO(of("shot")[-1]["data"])).size == (1920, 1080)
 remote.do("open", kind="url", value="https://example.com")
 remote.do("power", action="restart")
 remote.do("нема", x=1)
-wait(lambda: len(of("result")) == 3)
+remote.do("update")
+wait(lambda: len(of("result")) == 4)
+assert ("update", True) in seen
 assert opened == [("url", "https://example.com")] and powered == ["restart"]
-assert [d["error"] for d in of("result")] == [None, None, "err_command"]
+assert [d["error"] for d in of("result")] == [None, None, "err_command", None]
 
 remote.set_view(None)
 wait(lambda: seen[-1] == ("watch", False))

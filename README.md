@@ -91,13 +91,13 @@ The switch at the top: **Files** is transfer only, **Classroom** shows the scree
 - **Open**: a link in the browser or a program from the list on the selected PCs
 - **Files**: send to the selected PCs
 - **Lock**: the screen is covered by a random dozing pixel monster
-- **Power**: restart or shut down
+- **Power**: restart, shut down or update the app on the selected PCs
 
 To make PCs appear here, install a [template](#classroom-template) with **Files and control** on them. With "Files only" the screen is never transmitted.
 
 ### Privacy and security
 
-- While the teacher is watching, the student sees a "The teacher can see this screen" label. Let students and parents know that the classroom uses such a program.
+- When the teacher starts watching, the student sees "The teacher can see this screen" for a few seconds (at most once every 45 minutes). After that the tooltip of the icon near the clock says so. Let students and parents know that the classroom uses such a program.
 - Only the PC where the template was created can control the others: the teacher's key is stored in `%APPDATA%\PcTransfer\teacher.key` and is never copied to the USB drive. Do not share this file. If it is lost, create a new template and install it on all PCs.
 - Screens and commands are encrypted. Files are transferred without encryption.
 - A student cannot quit the app without the PIN but can end it in Task Manager. The PC then goes offline in Classroom.

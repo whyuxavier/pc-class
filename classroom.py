@@ -212,7 +212,7 @@ def power(action):
 
 
 class Agent:
-    """Приймає команди вчителя. ui(kind, **d): "watch" on=…, "lock" on=…"""
+    """Приймає команди вчителя. ui(kind, **d): "watch" on=…, "lock" on=…, "update"."""
 
     def __init__(self, teacher_public, ui, port=PORT, bind=""):
         self.public, self.ui, self.port, self.bind = teacher_public, ui, port, bind
@@ -333,6 +333,9 @@ class Agent:
         if cmd == "lock":
             (self.locks.add if request.get("on") else self.locks.discard)(sid)
             self._refresh()
+            return {}, b""
+        if cmd == "update":
+            self.ui("update", on=True)
             return {}, b""
         if cmd == "power":
             power(request.get("action"))

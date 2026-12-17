@@ -42,7 +42,9 @@ try:
 except ImportError:  # без Pillow і cryptography працює лише передача файлів
     classroom = None
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
+NOTICE_SHOW = 5        # скільки секунд видно напис «Вчитель бачить екран»
+NOTICE_EVERY = 45 * 60  # як часто його повторювати
 DEFAULT_CODE = "1234"  # код, який діє, доки вчитель не встановить свій
 TCP_PORT = 50505
 UDP_PORT = 50506
@@ -115,6 +117,13 @@ STRINGS = {
     "app_name": ("PC Class", "PC Class"),
     "mode_files": ("Файли", "Files"),
     "tray_open": ("Відкрити", "Open"),
+    "edit_cut": ("Вирізати", "Cut"),
+    "edit_copy": ("Копіювати", "Copy"),
+    "edit_paste": ("Вставити", "Paste"),
+    "edit_all": ("Виділити все", "Select all"),
+    "class_update": ("Оновити програму", "Update the app"),
+    "update_sent": ("Оновлення запущено. ПК ненадовго зникнуть і повернуться.",
+                    "Update started. The PCs will go offline for a moment and come back."),
     "tray_quit": ("Вийти", "Quit"),
     "tray_hint": ("Програма працює у фоні. Значок — біля годинника.",
                   "The app keeps running in the background. Its icon is near the clock."),
@@ -435,6 +444,12 @@ POLISH = {
     "downloading": "Pobieranie aktualizacji… {pct}%",
     "mode_files": "Pliki",
     "tray_open": "Otwórz",
+    "edit_cut": "Wytnij",
+    "edit_copy": "Kopiuj",
+    "edit_paste": "Wklej",
+    "edit_all": "Zaznacz wszystko",
+    "class_update": "Zaktualizuj program",
+    "update_sent": "Aktualizacja uruchomiona. Komputery na chwilę znikną i wrócą.",
     "tray_quit": "Zakończ",
     "tray_hint": "Program działa w tle. Ikona jest obok zegara.",
     "mode_class": "Pracownia",
@@ -1491,6 +1506,9 @@ class Tray:
             kernel.CreateEventW.restype = ctypes.c_void_p
             self.event = kernel.CreateEventW(None, False, False, TRAY_EVENT)
 
+    def title(self, text):
+        self.icon.title = text
+
     def asked(self):
         """Чи запустили програму ще раз."""
         return bool(self.event) and ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(self.event), 0) == 0
@@ -1739,6 +1757,39 @@ def round_rect(cv, x1, y1, x2, y2, r, fill):
     cv.create_polygon(pts, smooth=True, fill=fill, outline="")
 
 
+EDIT_KEYS = {86: "<<Paste>>", 67: "<<Copy>>", 88: "<<Cut>>", 65: "<<SelectAll>>", 90: "<<Undo>>"}
+EDIT_SYMS = {"cyrillic_em": "<<Paste>>", "cyrillic_es": "<<Copy>>", "cyrillic_che": "<<Cut>>",
+             "cyrillic_ef": "<<SelectAll>>", "cyrillic_ya": "<<Undo>>"}
+
+
+def enable_editing(root):
+    """Ctrl+C/V/X/A/Z у полях за будь-якої розкладки (Tk знає лише латинські літери) і контекстне меню."""
+    def key(e):
+        if e.keysym.lower() in ("c", "v", "x", "a", "z"):
+            return None
+        action = EDIT_KEYS.get(e.keycode) if sys.platform == "win32" else EDIT_SYMS.get(e.keysym.lower())
+        if action and not e.state & 0x20000:  # не Alt
+            e.widget.event_generate(action)
+            return "break"
+        return None
+
+    def menu(e):
+        field = e.widget
+        field.focus_set()
+        m = tk.Menu(field, tearoff=False, bg=C["card"], fg=C["text"], activebackground=C["soft"],
+                    activeforeground=C["text"], disabledforeground=C["muted"], font=(FONT, 10), bd=0)
+        chosen = "normal" if field.selection_present() else "disabled"
+        for name, action, state in (("edit_cut", "<<Cut>>", chosen), ("edit_copy", "<<Copy>>", chosen),
+                                    ("edit_paste", "<<Paste>>", "normal"), ("edit_all", "<<SelectAll>>", "normal")):
+            m.add_command(label=t(name), state=state, command=lambda a=action: field.event_generate(a))
+        m.tk_popup(e.x_root, e.y_root)
+        return "break"
+
+    for cls in ("TEntry", "TCombobox", "Entry"):
+        root.bind_class(cls, "<Control-KeyPress>", key)
+        root.bind_class(cls, "<Button-3>", menu)
+
+
 class IconButton(tk.Canvas):
     """Кнопка-іконка з підказкою при наведенні."""
 
@@ -1945,6 +1996,7 @@ class App(tk.Tk):
         self.settings = load_settings()
         LANG = self.settings.get("lang") if self.settings.get("lang") in LANGS else system_language()
         self._pick_font()
+        enable_editing(self)
         w = min(int(820 * (1 + (SCALE - 1) * 0.5)), self.winfo_screenwidth() - 40)
         h = min(int(720 * (1 + (SCALE - 1) * 0.5)), self.winfo_screenheight() - 80)
         self.geometry(f"{w}x{h}")
@@ -1971,6 +2023,7 @@ class App(tk.Tk):
         self.shots = {}
         self.finding, self.find_next, self.find_count, self.find_job = False, False, 0, None
         self.full_view = self.open_dlg = self.lock_win = self.watch_win = None
+        self.watched, self.notice_time = False, -NOTICE_EVERY
         self.tray, self.quitting = None, False
         self._build(start)
         self._start_agent()
@@ -2417,6 +2470,8 @@ class App(tk.Tk):
             except Exception:  # без значка вікно не можна було б повернути
                 self.iconify()
                 return
+        if self.watched:
+            self.tray.title(t("watching"))
         self.withdraw()
         if hint and not self.settings.get("tray_hint_shown"):
             self.settings["tray_hint_shown"] = True
@@ -2994,6 +3049,9 @@ class App(tk.Tk):
                 self.about_update_btn.state(["!disabled"])
                 self.about_update_lbl.config(text=t("up_to_date") if info else t("check_failed"),
                                              foreground=C["ok"] if info else C["err"])
+        elif kind == "update_now":
+            self.update_info = d["info"]
+            self._do_update()
         elif kind == "tray_show":
             self._unhide()
         elif kind == "tray_quit":
@@ -3313,6 +3371,8 @@ class App(tk.Tk):
                        activeforeground=C["text"], font=(FONT, 10), bd=0)
         for action in ("restart", "shutdown"):
             menu.add_command(label=t("class_" + action), command=lambda a=action: self._class_power_do(a))
+        menu.add_separator()
+        menu.add_command(label=t("class_update"), command=self._class_update_app)
         b = self.c_buttons["power"]
         menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
 
@@ -3320,6 +3380,11 @@ class App(tk.Tk):
         n = len([h for h in self._class_chosen() if self.tiles[h].online])
         if n and messagebox.askyesno(t("app_name"), t("ask_" + action, n=n), icon="warning", parent=self):
             self._class_do("power", action=action)
+
+    def _class_update_app(self):
+        """Учнівські ПК самі завантажують останню версію з GitHub і тихо встановлюють її."""
+        self._class_do("update")
+        self.c_status.config(text=t("update_sent"), foreground=C["muted"])
 
     def _class_open(self):
         chosen = [h for h in self._class_chosen() if self.tiles[h].online]
@@ -3459,14 +3524,40 @@ class App(tk.Tk):
         except OSError:  # порт зайнятий: програма вже працює в іншому вікні
             pass
 
+    def _remote_update(self):
+        """Учитель попросив оновитися. Адресу інсталятора програма бере лише зі сторінки випусків."""
+        if self.updating or (self.server and self.server.busy) or self.sending or self.group_sending:
+            return
+
+        def work():
+            try:
+                info = fetch_latest_release()
+            except Exception:
+                return
+            if info["url"] and info["version"] > parse_version(APP_VERSION) and can_self_update():
+                self.q.put(("app", "update_now", {"info": info}))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _watch_notice(self, on):
+        """Коротко каже учневі, що вчитель бачить екран; далі про це нагадує значок біля годинника."""
+        self.watched = on
+        if self.tray:
+            self.tray.title(t("watching") if on else t("app_name"))
+        if on and time.monotonic() - self.notice_time > NOTICE_EVERY:
+            self.notice_time = time.monotonic()
+            win = self.watch_win = self._watch_window()
+            win.after(NOTICE_SHOW * 1000, win.destroy)
+
     def _agent_event(self, kind, d):
-        name = "watch_win" if kind == "watch" else "lock_win"
-        win = getattr(self, name)
-        if win and not d["on"]:
-            win.destroy()
-            setattr(self, name, None)
-        elif d["on"] and not win:
-            setattr(self, name, self._watch_window() if kind == "watch" else self._lock_window())
+        if kind == "update":
+            return self._remote_update()
+        if kind == "watch":
+            return self._watch_notice(d["on"])
+        if self.lock_win and not d["on"]:
+            self.lock_win.destroy()
+            self.lock_win = None
+        elif d["on"] and not self.lock_win:
+            self.lock_win = self._lock_window()
 
     def _watch_window(self):
         """Позначка для учня: вчитель зараз бачить екран."""

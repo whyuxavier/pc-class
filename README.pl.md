@@ -91,13 +91,13 @@ Przełącznik u góry: **Pliki** to samo przesyłanie, **Pracownia** pokazuje ek
 - **Otwórz**: link w przeglądarce lub program z listy na wybranych komputerach
 - **Pliki**: wyślij na wybrane komputery
 - **Zablokuj**: ekran zakrywa losowy drzemiący pikselowy potworek
-- **Zasilanie**: uruchom ponownie lub wyłącz
+- **Zasilanie**: uruchom ponownie, wyłącz lub zaktualizuj program na wybranych komputerach
 
 Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pracowni) z opcją **Pliki i sterowanie**. Przy opcji „Tylko pliki” ekran nigdy nie jest przesyłany.
 
 ### Prywatność i bezpieczeństwo
 
-- Gdy nauczyciel patrzy, uczeń widzi napis „Nauczyciel widzi ekran”. Poinformuj uczniów i rodziców, że w pracowni działa taki program.
+- Gdy nauczyciel zaczyna patrzeć, uczeń przez kilka sekund widzi napis „Nauczyciel widzi ekran” (najwyżej raz na 45 minut). Potem przypomina o tym podpowiedź ikony obok zegara. Poinformuj uczniów i rodziców, że w pracowni działa taki program.
 - Sterować można tylko z komputera, na którym utworzono szablon: klucz nauczyciela jest w `%APPDATA%\PcTransfer\teacher.key` i nie trafia na pendrive. Nie udostępniaj tego pliku. Jeśli zginie, utwórz nowy szablon i zainstaluj go na wszystkich komputerach.
 - Ekrany i polecenia są szyfrowane. Pliki są przesyłane bez szyfrowania.
 - Uczeń nie zamknie programu bez kodu PIN, ale może zakończyć go w Menedżerze zadań. Komputer zniknie wtedy z „Pracowni”.

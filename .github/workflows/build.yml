@@ -33,7 +33,11 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer.iss
 
       - name: Test screens and commands
-        run: python tests/test_classroom.py
+        timeout-minutes: 4
+        run: |
+          python tests/test_classroom.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_keys.py
 
       - name: Test the classroom template
         shell: pwsh
