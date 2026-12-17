@@ -17,6 +17,7 @@ Mała aplikacja dla Windows, która przenosi foldery i pliki między komputerami
 - Postęp, prędkość i pozostały czas, z zachowaniem dat modyfikacji plików
 - Interfejs w języku ukraińskim, angielskim i polskim, motyw jasny, ciemny lub systemowy
 - Opcjonalne uruchamianie razem z Windows, dzięki czemu komputery w pracowni zawsze są gotowe do odbioru
+- Szablon dla pracowni: kod PIN, folder i autostart ustawiasz raz i instalujesz na wszystkich komputerach z pendrive'a
 - Powiadomienia o aktualizacjach: gdy na GitHubie pojawi się nowe wydanie, program proponuje pobranie i instalację jednym kliknięciem
 
 ## Zrzuty ekranu
@@ -58,9 +59,20 @@ python pc_transfer.py
 
 Domyślnie pliki zapisują się w `Przeniesione dane\<nazwa starego komputera>` w folderze użytkownika. Można to zmienić w Ustawieniach.
 
+### Szablon dla pracowni
+
+Aby nie ustawiać każdego komputera osobno:
+
+1. Na swoim laptopie otwórz **Ustawienia → Szablon dla pracowni**, ustaw kod PIN i folder na pliki, kliknij **Utwórz…** i wybierz pendrive. W folderze `PcTransfer` pojawią się instalator, `install.bat` i plik ustawień.
+2. Na każdym komputerze uruchom `install.bat`. Program zainstaluje się bez okien instalatora, przejmie ustawienia i od razu będzie czekał na pliki.
+
+Przy pierwszej instalacji Windows raz poprosi o zgodę administratora, aby dodać program do zapory. Instaluj na koncie Windows, z którego korzystają uczniowie. Aby zmienić PIN na wszystkich komputerach, utwórz nowy szablon i ponownie uruchom `install.bat`.
+
+Plik ustawień zawiera kod PIN, więc nie zostawiaj pendrive'a uczniom. Ochrona ustawień zapobiega przypadkowym zmianom, ale nie zastępuje ograniczeń konta Windows.
+
 ### Z jednego folderu na wiele komputerów (pracownia)
 
-1. Otwórz **Ustawienia** (ikona koła zębatego) na każdym komputerze w pracowni, ustaw ten sam **kod grupowy** (np. `2026`) i włącz **Uruchamiaj odbiór razem z Windows**. Uruchom ponownie albo otwórz **Odbierz**.
+1. Na każdym komputerze w pracowni musi być ten sam **grupowy kod PIN** i otwarte **Odbierz**. Najprościej zrobić to [szablonem](#szablon-dla-pracowni). Bez niego działa kod domyślny `1234`, można go zmienić w **Ustawieniach** (ikona koła zębatego).
 2. Na laptopie otwórz **Wyślij do grupy**:
    - dodaj folder lub pliki;
    - wybierz, gdzie umieścić je na każdym komputerze: Pulpit, Dokumenty albo inny folder, np. `C:\Lekcja`;
@@ -77,7 +89,8 @@ Jak to działa: laptop wysyła dane tylko do pierwszego komputera. Ten dzieli po
 | Język | Ukraiński, angielski lub polski |
 | Motyw | Jasny, ciemny lub zgodny z Windows |
 | Folder na odebrane pliki | Gdzie zapisywane są pliki z zwykłego przesyłania |
-| Kod grupowy | Stały kod dla trybu grupowego. Jeśli pole jest puste, za każdym razem pokazywany jest losowy kod |
+| Grupowy kod PIN | Stały kod, z którym komputer odbiera pliki. Domyślny to `1234`. Jeśli pole jest puste, za każdym razem pokazywany jest losowy kod |
+| Chroń ustawienia tym kodem PIN | Ustawienia można zmienić dopiero po wpisaniu kodu PIN, a na ekranie Odbierz kod jest ukryty |
 | Uruchamiaj odbiór razem z Windows | Aplikacja startuje zminimalizowana i czeka na pliki |
 
 Ustawienia są zapisywane w `%APPDATA%\PcTransfer\settings.json`.

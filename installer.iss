@@ -2,7 +2,7 @@
 ; Build: build.bat or GitHub Actions. Version can be passed: ISCC /DAppVersion=1.2.0 installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.5.0"
 #endif
 #define AppExe "pc-transfer.exe"
 
@@ -42,6 +42,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+; classroom template next to the installer (if any): the app applies and removes it on first launch
+Source: "{src}\pc-transfer-template.json"; DestDir: "{userappdata}\PcTransfer"; DestName: "template.json"; Flags: external skipifsourcedoesntexist ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{cm:AppName}"; Filename: "{app}\{#AppExe}"

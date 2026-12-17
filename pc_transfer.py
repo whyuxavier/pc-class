@@ -27,9 +27,10 @@ import zlib
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, font as tkfont
+from tkinter import ttk, filedialog, messagebox, font as tkfont, simpledialog
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
+DEFAULT_CODE = "1234"  # код, який діє, доки вчитель не встановить свій
 TCP_PORT = 50505
 UDP_PORT = 50506
 DISCOVER_MSG = b"PCMOVE_DISCOVER_V1"
@@ -181,7 +182,27 @@ STRINGS = {
     "theme_dark": ("Темна", "Dark"),
     "theme_system": ("Як у системі", "System"),
     "recv_folder": ("Папка для отриманих файлів", "Folder for received files"),
-    "group_code": ("Груповий код", "Group code"),
+    "group_code": ("Груповий PIN-код", "Group PIN"),
+    "default_code_hint": ("1234 — стандартний код, його знають усі. Краще встановити свій.",
+                          "1234 is the default code and everyone knows it. Better set your own."),
+    "lock": ("Захистити налаштування цим PIN-кодом", "Protect settings with this PIN"),
+    "lock_needs_code": ("Щоб захистити налаштування, введіть PIN-код.", "Enter a PIN to protect the settings."),
+    "ask_pin": ("Введіть PIN-код:", "Enter the PIN:"),
+    "wrong_pin": ("Невірний PIN-код.", "Wrong PIN."),
+    "tab_kit": ("Шаблон для кабінету", "Classroom template"),
+    "kit_desc": ("Створіть папку на флешці й запустіть install.bat на кожному ПК: програма встановиться "
+                 "вже з цими налаштуваннями.",
+                 "Create a folder on a USB drive and run install.bat on every PC: the app installs "
+                 "with these settings already applied."),
+    "kit_create": ("Створити…", "Create…"),
+    "kit_pick": ("Куди зберегти шаблон (наприклад, флешка)", "Where to save the template (e.g. a USB drive)"),
+    "kit_download": ("Завантаження інсталятора… {pct}%", "Downloading the installer… {pct}%"),
+    "kit_done": ("Готово. Запустіть install.bat на кожному ПК.", "Done. Run install.bat on every PC."),
+    "kit_no_setup": ("Шаблон створено, але інсталятор не завантажився. Покладіть у цю папку "
+                     "PcTransfer-Setup.exe версії {v} або новішої.",
+                     "The template is ready, but the installer was not downloaded. Put PcTransfer-Setup.exe "
+                     "version {v} or newer in this folder."),
+    "kit_failed": ("Не вдалося створити шаблон: {err}", "Could not create the template: {err}"),
     "autostart": ("Запускати прийом разом із Windows", "Start receiving with Windows"),
     "version": ("Версія {v}", "Version {v}"),
     "save": ("Зберегти", "Save"),
@@ -334,7 +355,22 @@ POLISH = {
     "theme_dark": "Ciemny",
     "theme_system": "Jak w systemie",
     "recv_folder": "Folder na odebrane pliki",
-    "group_code": "Kod grupowy",
+    "group_code": "Grupowy kod PIN",
+    "default_code_hint": "1234 to kod domyślny i wszyscy go znają. Lepiej ustawić własny.",
+    "lock": "Chroń ustawienia tym kodem PIN",
+    "lock_needs_code": "Aby chronić ustawienia, wpisz kod PIN.",
+    "ask_pin": "Wpisz kod PIN:",
+    "wrong_pin": "Nieprawidłowy kod PIN.",
+    "tab_kit": "Szablon dla pracowni",
+    "kit_desc": "Utwórz folder na pendrivie i uruchom install.bat na każdym komputerze: program "
+                "zainstaluje się od razu z tymi ustawieniami.",
+    "kit_create": "Utwórz…",
+    "kit_pick": "Gdzie zapisać szablon (np. pendrive)",
+    "kit_download": "Pobieranie instalatora… {pct}%",
+    "kit_done": "Gotowe. Uruchom install.bat na każdym komputerze.",
+    "kit_no_setup": "Szablon jest gotowy, ale nie udało się pobrać instalatora. Umieść w tym folderze "
+                    "PcTransfer-Setup.exe w wersji {v} lub nowszej.",
+    "kit_failed": "Nie udało się utworzyć szablonu: {err}",
     "autostart": "Uruchamiaj odbiór razem z Windows",
     "version": "Wersja {v}",
     "save": "Zapisz",
@@ -972,10 +1008,10 @@ def _receive_group(conn, hello, code, emit, cancel):
         half = (len(relay) + 1) // 2
         threads = [threading.Thread(target=branch, args=(g,), daemon=True)
                    for g in (relay[:half], relay[half:]) if g]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
         ok = sum(1 for v in results.values() if v == "ok")
         emit("status", text=t("st_relayed", ok=ok, n=len(relay)))
     up({"end": True})
@@ -1167,6 +1203,12 @@ def valid_code(code):
     return isinstance(code, str) and len(code) == 4 and code.isdigit()
 
 
+def group_code(settings):
+    """Постійний код цього ПК: свій, стандартний або None (порожній → щоразу випадковий)."""
+    code = settings.get("group_code", DEFAULT_CODE)
+    return code if valid_code(code) else None
+
+
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "PcTransfer"
 
@@ -1194,6 +1236,101 @@ def set_autostart(enabled):
                     pass
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------- шаблон для кабінету
+# Папка з інсталятором, install.bat і файлом налаштувань. Інсталятор копіює файл налаштувань
+# у профіль користувача, а програма застосовує його під час першого запуску.
+
+KIT_TEMPLATE = "pc-transfer-template.json"
+KIT_SETUP = "PcTransfer-Setup.exe"
+KIT_MIN_VERSION = (1, 5, 0)  # старіші інсталятори не знають про шаблон
+
+# Правило брандмауера додається заздалегідь (один запит прав адміністратора),
+# щоб учень не побачив вікна «Дозволити доступ?» під час першого прийому.
+INSTALL_BAT = r"""@echo off
+setlocal
+title PcTransfer
+set "SETUP=%~dp0PcTransfer-Setup.exe"
+if not exist "%SETUP%" goto nosetup
+set "APP=%LOCALAPPDATA%\Programs\PcTransfer\pc-transfer.exe"
+set "RULE=PcTransfer %USERNAME%"
+echo Installing PcTransfer...
+taskkill /f /im pc-transfer.exe >nul 2>&1
+netsh advfirewall firewall show rule name="%RULE%" >nul 2>&1
+if errorlevel 1 powershell -NoProfile -Command "Start-Process netsh -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('advfirewall firewall add rule name=\"' + $env:RULE + '\" dir=in action=allow program=\"' + $env:APP + '\" profile=any')" >nul 2>&1
+start "" /wait "%SETUP%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+if errorlevel 1 goto failed
+exit /b 0
+
+:nosetup
+echo PcTransfer-Setup.exe was not found next to install.bat.
+pause
+exit /b 1
+
+:failed
+echo Installation failed.
+pause
+exit /b 1
+"""
+
+
+def make_template(code, place, autostart, locked):
+    return {"app": "pc-transfer", "template": 1, "group_code": code, "recv_place": place,
+            "autostart": bool(autostart), "locked": bool(locked), "lang": LANG}
+
+
+def write_kit(folder, template):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / KIT_TEMPLATE).write_text(json.dumps(template, ensure_ascii=False, indent=2), encoding="utf-8")
+    (folder / "install.bat").write_bytes(INSTALL_BAT.replace("\n", "\r\n").encode("ascii"))
+
+
+def fetch_kit_setup(folder, progress):
+    """Завантажує інсталятор у папку шаблону. → чи є там придатний інсталятор."""
+    target = Path(folder) / KIT_SETUP
+    tmp = target.with_name(KIT_SETUP + ".part")
+    try:
+        info = fetch_latest_release()
+        if not info["url"] or info["version"] < KIT_MIN_VERSION:
+            return False
+        download_file(info["url"], tmp, progress)
+        os.replace(tmp, target)
+        return True
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        return False
+
+
+def apply_template():
+    """Застосовує шаблон, який поклав інсталятор. → налаштування або None, якщо шаблону немає."""
+    path = settings_path().with_name("template.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        data = None
+    settings = None
+    if isinstance(data, dict) and data.get("app") == "pc-transfer" and valid_code(data.get("group_code")):
+        settings = load_settings()
+        settings.update(group_code=data["group_code"], autostart=bool(data.get("autostart")),
+                        locked=bool(data.get("locked")))
+        if data.get("lang") in LANGS:
+            settings["lang"] = data["lang"]
+        try:
+            settings["recv_dest"] = str(resolve_place(data.get("recv_place")))
+        except TransferError:
+            pass
+        save_settings(settings)
+        set_autostart(settings["autostart"])
+    try:
+        os.chmod(path, 0o666)  # з флешки файл міг прийти «лише для читання»
+        path.unlink()
+    except OSError:
+        pass
+    return settings
 
 
 # ---------------------------------------------------------------- теми
@@ -1904,8 +2041,7 @@ class App(tk.Tk):
         head = tk.Frame(c3, bg=C["card"])
         head.pack(fill="x")
         ttk.Label(head, text=t("computers"), style="H.TLabel").pack(side="left")
-        code = self.settings.get("group_code")
-        self.g_code = tk.StringVar(value=code if valid_code(code) else "")
+        self.g_code = tk.StringVar(value="" if self._locked() else group_code(self.settings) or "")
         ttk.Entry(head, textvariable=self.g_code, width=6, font=(FONT, 11, "bold"),
                   justify="center").pack(side="right")
         ttk.Label(head, text=t("code"), style="Muted.TLabel").pack(side="right", padx=(0, 8))
@@ -2086,7 +2222,9 @@ class App(tk.Tk):
         if not valid_code(code):
             messagebox.showwarning(t("app_name"), t("warn_group_code"))
             return
-        self.settings.update(group_code=code, group_place=place, group_hosts=self.hosts.items())
+        self.settings.update(group_place=place, group_hosts=self.hosts.items())
+        if not self._locked():
+            self.settings["group_code"] = code
         save_settings(self.settings)
         for h in self.hosts.rows:
             self.hosts.set_status(h, t("row_waiting") if h in hosts else "")
@@ -2161,6 +2299,8 @@ class App(tk.Tk):
 
     # ---------- налаштування й «Про програму»
     def _settings_dialog(self, tab="settings"):
+        if not self._unlock():
+            return
         win = tk.Toplevel(self)
         win.title(t("settings"))
         win.configure(bg=C["card"])
@@ -2170,16 +2310,18 @@ class App(tk.Tk):
         tabs = tk.Frame(win, bg=C["card"])
         tabs.pack(fill="x", padx=px(20), pady=(px(16), 0))
         tab_var = tk.StringVar(value=tab)
-        pages = {"settings": tk.Frame(win, bg=C["card"]), "about": tk.Frame(win, bg=C["card"])}
+        pages = {"settings": tk.Frame(win, bg=C["card"]), "kit": tk.Frame(win, bg=C["card"]),
+                 "about": tk.Frame(win, bg=C["card"])}
 
         def switch():
             for name, page in pages.items():
                 page.pack_forget()
             pages[tab_var.get()].pack(padx=px(26), pady=(px(12), px(20)), fill="both")
-        for value, text in (("settings", t("tab_settings")), ("about", t("tab_about"))):
+        for value, text in (("settings", t("tab_settings")), ("kit", t("tab_kit")), ("about", t("tab_about"))):
             ttk.Radiobutton(tabs, text=text, value=value, variable=tab_var, style="Tab.Toolbutton",
                             command=switch).pack(side="left", padx=(0, px(6)))
         self._settings_page(pages["settings"], win)
+        self._kit_page(pages["kit"], win)
         self._about_page(pages["about"])
         switch()
         set_titlebar(win, self._dark())
@@ -2216,12 +2358,14 @@ class App(tk.Tk):
         IconButton(row, "folder", pick_dest, tip=t("tip_change_folder")).pack(side="right", padx=(10, 0))
 
         section(t("group_code"))
-        code = self.settings.get("group_code")
-        code_var = tk.StringVar(value=code if valid_code(code) else "")
-        ttk.Entry(body, textvariable=code_var, width=8, font=(FONT, 14, "bold"), justify="center").pack(anchor="w")
+        code_var = tk.StringVar(value=group_code(self.settings) or "")
+        self._code_field(body, code_var)
+        lock_var = tk.BooleanVar(value=self._locked())
+        ttk.Checkbutton(body, text=t("lock"), variable=lock_var,
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(10, 0))
         auto_var = tk.BooleanVar(value=bool(self.settings.get("autostart")))
         ttk.Checkbutton(body, text=t("autostart"), variable=auto_var,
-                        style="Card.TCheckbutton").pack(anchor="w", pady=(16, 0))
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(6, 0))
 
         def save():
             global LANG
@@ -2229,9 +2373,12 @@ class App(tk.Tk):
             if new_code and not valid_code(new_code):
                 messagebox.showwarning(t("app_name"), t("code_4"), parent=win)
                 return
+            if lock_var.get() and not new_code:
+                messagebox.showwarning(t("app_name"), t("lock_needs_code"), parent=win)
+                return
             redraw = lang_var.get() != LANG or theme_var.get() != self.settings.get("theme", "system")
             self.settings.update(lang=lang_var.get(), theme=theme_var.get(), recv_dest=dest_var.get(),
-                                 group_code=new_code, autostart=auto_var.get())
+                                 group_code=new_code, autostart=auto_var.get(), locked=lock_var.get())
             save_settings(self.settings)
             set_autostart(auto_var.get())
             self.recv_dest = Path(dest_var.get())
@@ -2240,11 +2387,92 @@ class App(tk.Tk):
                 LANG = lang_var.get()
                 self._build(self.current or "home")
             else:
-                if valid_code(new_code):
-                    self.g_code.set(new_code)
+                self.g_code.set("" if self._locked() else new_code)
                 self.dest_lbl.config(text=str(self.recv_dest))
 
         ttk.Button(body, text=t("save"), style="Accent.TButton", command=save).pack(anchor="e", pady=(20, 0))
+
+    def _code_field(self, body, var):
+        """Поле PIN-коду з підказкою, якщо лишився стандартний."""
+        ttk.Entry(body, textvariable=var, width=8, font=(FONT, 14, "bold"), justify="center").pack(anchor="w")
+        hint = ttk.Label(body, style="Muted.TLabel", wraplength=px(420), justify="left")
+        hint.pack(anchor="w", pady=(6, 0))
+
+        def refresh(*_):
+            hint.config(text=t("default_code_hint") if var.get().strip() == DEFAULT_CODE else "")
+        var.trace_add("write", refresh)
+        refresh()
+
+    def _kit_page(self, body, win):
+        ttk.Label(body, text=t("kit_desc"), style="Card.TLabel", wraplength=px(420), justify="left").pack(anchor="w")
+        ttk.Label(body, text=t("group_code"), style="Bold.TLabel").pack(anchor="w", pady=(16, 6))
+        code_var = tk.StringVar(value=group_code(self.settings) or DEFAULT_CODE)
+        self._code_field(body, code_var)
+
+        ttk.Label(body, text=t("recv_folder"), style="Bold.TLabel").pack(anchor="w", pady=(16, 6))
+        row = tk.Frame(body, bg=C["card"])
+        row.pack(fill="x")
+        place_var = tk.StringVar(value="Desktop")
+        path_var = tk.StringVar(value=t("default_lesson_path"))
+        for text, value in ((t("std_Desktop"), "Desktop"), (t("std_Documents"), "Documents"),
+                            (t("other_folder"), "path")):
+            ttk.Radiobutton(row, text=text, value=value, variable=place_var,
+                            style="Card.TRadiobutton").pack(side="left", padx=(0, 14))
+        entry = ttk.Entry(row, textvariable=path_var, width=16)
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<FocusIn>", lambda e: place_var.set("path"))
+
+        auto_var, lock_var = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
+        ttk.Checkbutton(body, text=t("autostart"), variable=auto_var,
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(16, 0))
+        ttk.Checkbutton(body, text=t("lock"), variable=lock_var,
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(6, 0))
+
+        bottom = tk.Frame(body, bg=C["card"])
+        bottom.pack(fill="x", pady=(20, 0))
+        self.kit_btn = ttk.Button(bottom, text=t("kit_create"), style="Accent.TButton")
+        self.kit_btn.pack(side="right")
+        self.kit_lbl = ttk.Label(bottom, text="", style="Muted.TLabel", wraplength=px(300), justify="left")
+        self.kit_lbl.pack(side="left", fill="x", expand=True)
+
+        def create():
+            code = code_var.get().strip()
+            if not valid_code(code):
+                messagebox.showwarning(t("app_name"), t("code_4"), parent=win)
+                return
+            place = {"kind": "std", "key": place_var.get()}
+            if place_var.get() == "path":
+                path = path_var.get().strip()
+                if not re.match(r"^([A-Za-z]:[\\/]|%\w+%)", path):
+                    messagebox.showwarning(t("app_name"), t("warn_path"), parent=win)
+                    return
+                place = {"kind": "path", "path": path}
+            parent = filedialog.askdirectory(title=t("kit_pick"), parent=win)
+            if not parent:
+                return
+            folder = Path(os.path.normpath(parent)) / "PcTransfer"
+            try:
+                write_kit(folder, make_template(code, place, auto_var.get(), lock_var.get()))
+            except OSError as e:
+                self._kit_status(t("kit_failed", err=short_err(e)), C["err"])
+                return
+            # той самий PIN одразу підставиться вчителю в «Розіслати групі»
+            self.settings["group_code"] = code
+            save_settings(self.settings)
+            self.g_code.set("" if self._locked() else code)
+            self.kit_btn.state(["disabled"])
+            self._kit_status(t("kit_download", pct=0))
+
+            def work():
+                ok = fetch_kit_setup(folder, lambda pct: self.q.put(("app", "kit", {"pct": pct})))
+                self.q.put(("app", "kit", {"ok": ok, "folder": str(folder)}))
+            threading.Thread(target=work, daemon=True).start()
+        self.kit_btn.config(command=create)
+
+    def _kit_status(self, text, color=None):
+        lbl = getattr(self, "kit_lbl", None)
+        if lbl is not None and lbl.winfo_exists():
+            lbl.config(text=text, foreground=color or C["muted"])
 
     def _about_page(self, body):
         head = tk.Frame(body, bg=C["card"])
@@ -2396,6 +2624,16 @@ class App(tk.Tk):
                 self.about_update_btn.state(["!disabled"])
                 self.about_update_lbl.config(text=t("up_to_date") if info else t("check_failed"),
                                              foreground=C["ok"] if info else C["err"])
+        elif kind == "kit" and "pct" in d:
+            self._kit_status(t("kit_download", pct=d["pct"]))
+        elif kind == "kit":
+            if d["ok"]:
+                self._kit_status(t("kit_done"), C["ok"])
+            else:
+                self._kit_status(t("kit_no_setup", v="1.5"), C["err"])
+            if self.kit_btn.winfo_exists():
+                self.kit_btn.state(["!disabled"])
+            open_folder(d["folder"])
         elif kind == "dl":
             self._update_status(t("downloading", pct=d["pct"]))
         elif kind == "dl_done":
@@ -2421,9 +2659,8 @@ class App(tk.Tk):
         if self.server:
             return
         emit = lambda kind, **d: self.q.put(("recv", kind, d))
-        code = self.settings.get("group_code")
         self.server = ReceiverServer(emit, lambda: self.recv_dest, lambda: self.recv_spread,
-                                     code=code if valid_code(code) else None)
+                                     code=group_code(self.settings))
         try:
             self.server.start()
         except OSError:
@@ -2431,7 +2668,7 @@ class App(tk.Tk):
             self.code_lbl.config(text="— — — —")
             self.recv_status.config(text=t("port_busy"), foreground=C["err"])
             return
-        self.code_lbl.config(text="  ".join(self.server.code))
+        self.code_lbl.config(text="  ".join("••••" if self._locked() else self.server.code))
         self.me_lbl.config(text=f"{socket.gethostname()}   ·   {local_ip()}")
         self.recv_status.config(text=t("waiting"), foreground=C["muted"])
 
@@ -2440,7 +2677,24 @@ class App(tk.Tk):
             self.server.close()
             self.server = None
 
+    def _locked(self):
+        return bool(self.settings.get("locked")) and group_code(self.settings) is not None
+
+    def _unlock(self):
+        """Питає PIN, якщо налаштування захищені. → чи можна продовжувати."""
+        if not self._locked():
+            return True
+        pin = simpledialog.askstring(t("settings"), t("ask_pin"), show="•", parent=self)
+        if pin is None:
+            return False
+        if pin.strip() != group_code(self.settings):
+            messagebox.showwarning(t("settings"), t("wrong_pin"), parent=self)
+            return False
+        return True
+
     def _choose_dest(self):
+        if not self._unlock():
+            return
         d = filedialog.askdirectory(title=t("pick_dest"))
         if d:
             self.recv_dest = Path(os.path.normpath(d))
@@ -2538,7 +2792,8 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-    receive = "--receive" in sys.argv[1:]
+    applied = apply_template()
+    receive = "--receive" in sys.argv[1:] or bool(applied and applied.get("autostart"))
     App(start="recv" if receive else "home", minimized=receive).mainloop()
 
 

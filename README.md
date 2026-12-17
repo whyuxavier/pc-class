@@ -17,6 +17,7 @@ A small Windows app for moving folders and files between computers on a local ne
 - Progress, speed and time remaining, with file modification dates preserved
 - Ukrainian, English and Polish interface, light, dark or system theme
 - Optional start with Windows, so classroom PCs are always ready to receive
+- Classroom template: set the PIN, folder and autostart once and install them on every PC from a USB drive
 - Update notifications: when a new release appears on GitHub, the app offers to download and install it in one click
 
 ## Screenshots
@@ -58,9 +59,20 @@ python pc_transfer.py
 
 By default, files are saved to `Transferred data\<old PC name>` in the user folder. You can change this in Settings.
 
+### Classroom template
+
+To avoid setting up every PC by hand:
+
+1. On your laptop, open **Settings → Classroom template**, set the PIN and the folder for files, click **Create…** and choose a USB drive. The `PcTransfer` folder will contain the installer, `install.bat` and a settings file.
+2. Run `install.bat` on every PC. The app installs without installer windows, takes the settings and starts waiting for files.
+
+On the first install Windows asks for administrator permission once, to add the app to the firewall. Install under the Windows account that students use. To change the PIN on all PCs, create a new template and run `install.bat` again.
+
+The settings file contains the PIN, so do not leave the drive with students. Settings protection stops casual changes; it does not replace Windows account restrictions.
+
 ### One folder to many PCs (classroom)
 
-1. Open **Settings** (gear icon) on every classroom PC, set the same **group code** (for example `2026`) and turn on **Start receiving with Windows**. Restart, or open **Receive**.
+1. Every classroom PC needs the same **group PIN** and **Receive** open. The easiest way is the [template](#classroom-template). Without it the default code `1234` is used; you can change it in **Settings** (gear icon).
 2. On your laptop, open **Send to group**:
    - add the folder or files;
    - choose where to put them on each PC: Desktop, Documents or another folder such as `C:\Lesson`;
@@ -77,7 +89,8 @@ How it works: the laptop sends the data to the first PC only. That PC splits the
 | Language | Ukrainian, English or Polish |
 | Theme | Light, dark or as in Windows |
 | Folder for received files | Where files from a regular transfer are saved |
-| Group code | A fixed code for group mode. If empty, a random code is shown each time |
+| Group PIN | A fixed code the PC accepts files with. The default is `1234`. If empty, a random code is shown each time |
+| Protect settings with this PIN | Settings can be changed only after entering the PIN, and the code is hidden on the Receive screen |
 | Start receiving with Windows | The app starts minimized and waits for files |
 
 Settings are stored in `%APPDATA%\PcTransfer\settings.json`.

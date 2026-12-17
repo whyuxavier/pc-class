@@ -32,6 +32,15 @@ jobs:
           $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0-dev" }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer.iss
 
+      - name: Test the classroom template
+        shell: pwsh
+        run: |
+          python tests/make_kit.py kit
+          Copy-Item Output/PcTransfer-Setup.exe kit/
+          cmd /c "kit\install.bat < nul"
+          if ($LASTEXITCODE) { throw "install.bat failed: $LASTEXITCODE" }
+          python tests/check_kit.py
+
       - uses: actions/upload-artifact@v4
         with:
           name: PcTransfer-Setup
