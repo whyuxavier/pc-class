@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import classroom as c
 
 path = c.find_browser()
-print("браузер:", path)
+print("browser:", path)
 assert path and Path(path).is_file(), "Chrome чи Edge не знайдено"
 exe = os.path.basename(path).lower()
 
@@ -28,9 +28,9 @@ time.sleep(4)  # дати підняти вікно
 
 user32 = ctypes.windll.user32
 front = user32.GetForegroundWindow()
-print("вікна браузера:", windows, "активне:", front)
+print("windows:", windows, "foreground:", front)
 on_top = front in c._browser_windows(exe)
-print("браузер поверх усіх:", on_top)
+print("on top:", on_top)
 subprocess.run(["powershell", "-NoProfile", "-Command",
                 "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
                 "$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;"
