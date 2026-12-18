@@ -88,9 +88,10 @@ Jak to działa: laptop wysyła dane tylko do pierwszego komputera. Ten dzieli po
 Przełącznik u góry: **Pliki** to samo przesyłanie, **Pracownia** pokazuje ekrany wszystkich komputerów i proste polecenia.
 
 - Wszystkie ekrany naraz; dwukrotne kliknięcie otwiera ekran w pełnym rozmiarze (tylko podgląd)
-- **Otwórz**: link w przeglądarce lub program z listy na wybranych komputerach
+- **Odśwież**: połącz się ponownie ze wszystkimi komputerami i znajdź nowe, gdy zniknie połączenie lub brakuje komputera
+- **Otwórz**: link w nowym oknie Chrome (gdy go nie ma — Edge) na wierzchu wszystkich aplikacji lub program z listy na wybranych komputerach
 - **Pliki**: wyślij na wybrane komputery
-- **Zablokuj**: ekran zakrywa losowy drzemiący pikselowy potworek
+- **Zablokuj**: ekran zakrywa losowy drzemiący pikselowy potworek, Twój napis albo sam kolor (wybór w ustawieniach)
 - **Zasilanie**: uruchom ponownie, wyłącz lub zaktualizuj program na wybranych komputerach
 
 Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pracowni) z opcją **Pliki i sterowanie**. Przy opcji „Tylko pliki” ekran nigdy nie jest przesyłany.

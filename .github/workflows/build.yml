@@ -38,6 +38,8 @@ jobs:
           python tests/test_classroom.py
           if ($LASTEXITCODE) { exit 1 }
           python tests/test_keys.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_browser.py
 
       - name: Test the classroom template
         shell: pwsh
@@ -64,6 +66,7 @@ jobs:
           path: |
             screen.png
             locked.png
+            browser.png
 
       - name: Publish to Releases
         if: github.ref_type == 'tag'

@@ -42,7 +42,7 @@ try:
 except ImportError:  # без Pillow і cryptography працює лише передача файлів
     classroom = None
 
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.1.0"
 NOTICE_SHOW = 5        # скільки секунд видно напис «Вчитель бачить екран»
 NOTICE_EVERY = 45 * 60  # як часто його повторювати
 DEFAULT_CODE = "1234"  # код, який діє, доки вчитель не встановить свій
@@ -135,6 +135,12 @@ STRINGS = {
     "class_files": ("Файли", "Files"),
     "class_lock": ("Заблокувати", "Lock"),
     "class_unlock": ("Розблокувати", "Unlock"),
+    "class_refresh": ("Оновити", "Refresh"),
+    "lock_look": ("Екран блокування в учнів", "Pupils' lock screen"),
+    "look_monster": ("Монстрик", "Monster"),
+    "look_text": ("Напис", "Text"),
+    "look_color": ("Колір", "Colour"),
+    "look_default": ("Увага на вчителя", "Eyes on the teacher"),
     "class_power": ("Живлення", "Power"),
     "class_restart": ("Перезавантажити", "Restart"),
     "class_shutdown": ("Вимкнути", "Shut down"),
@@ -459,6 +465,12 @@ POLISH = {
     "class_files": "Pliki",
     "class_lock": "Zablokuj",
     "class_unlock": "Odblokuj",
+    "class_refresh": "Odśwież",
+    "lock_look": "Ekran blokady uczniów",
+    "look_monster": "Potworek",
+    "look_text": "Napis",
+    "look_color": "Kolor",
+    "look_default": "Uwaga na nauczyciela",
     "class_power": "Zasilanie",
     "class_restart": "Uruchom ponownie",
     "class_shutdown": "Wyłącz",
@@ -2022,7 +2034,7 @@ class App(tk.Tk):
         self.remotes = {}
         self.shots = {}
         self.finding, self.find_next, self.find_count, self.find_job = False, False, 0, None
-        self.full_view = self.open_dlg = self.lock_win = self.watch_win = None
+        self.full_view = self.open_dlg = self.lock_win = self.watch_win = self.lock_look = None
         self.watched, self.notice_time = False, -NOTICE_EVERY
         self.tray, self.quitting = None, False
         self._build(start)
@@ -2778,6 +2790,41 @@ class App(tk.Tk):
             ttk.Checkbutton(body, text=t("control"), variable=control_var,
                             style="Card.TCheckbutton").pack(anchor="w", pady=(6, 0))
 
+        look = classroom.clean_look(self.settings.get("lock_look")) if classroom else None
+        look_vars = None
+        if look and not self.settings.get("teacher_pub"):  # вигляд блокування обирає вчитель
+            style_var, color_var = tk.StringVar(value=look["style"]), tk.StringVar(value=look["color"])
+            text_var = tk.StringVar(value=look["text"] or t("look_default"))
+            look_vars = (style_var, text_var, color_var)
+            section(t("lock_look"))
+            row = tk.Frame(body, bg=C["card"])
+            row.pack(anchor="w")
+            text_entry = ttk.Entry(body, textvariable=text_var, width=36)
+            colors = tk.Frame(body, bg=C["card"])
+            swatches = {}
+
+            def paint():
+                style = style_var.get()
+                text_entry.pack_forget()
+                colors.pack_forget()
+                if style == "text":
+                    text_entry.pack(anchor="w", pady=(8, 0))
+                if style != "monster":
+                    colors.pack(anchor="w", pady=(8, 0))
+                for color, sw in swatches.items():
+                    on = color == color_var.get()
+                    sw.config(highlightbackground=C["accent"] if on else C["card"])
+            for value in classroom.LOOK_STYLES:
+                ttk.Radiobutton(row, text=t("look_" + value), value=value, variable=style_var,
+                                style="Card.TRadiobutton", command=paint).pack(side="left", padx=(0, 18))
+            for color in classroom.LOOK_COLORS:
+                sw = tk.Frame(colors, bg=color, width=px(28), height=px(28), cursor="hand2",
+                              highlightthickness=px(3), highlightbackground=C["card"])
+                sw.pack(side="left", padx=(0, px(8)))
+                sw.bind("<Button-1>", lambda e, c=color: (color_var.set(c), paint()))
+                swatches[color] = sw
+            paint()
+
         def save():
             global LANG
             new_code = code_var.get().strip()
@@ -2793,6 +2840,14 @@ class App(tk.Tk):
             save_settings(self.settings)
             set_autostart(auto_var.get())
             self.settings["control"] = control_var.get()
+            if look_vars:
+                new_look = classroom.clean_look({"style": look_vars[0].get(), "text": look_vars[1].get(),
+                                                 "color": look_vars[2].get()})
+                if new_look != look:
+                    self.settings["lock_look"] = new_look
+                    for remote in self.remotes.values():  # уже заблоковані ПК одразу міняють вигляд
+                        if remote.locked and remote.online:
+                            remote.do("lock", on=True, look=self._lock_look())
             save_settings(self.settings)
             self._start_agent()
             self.recv_dest = Path(dest_var.get())
@@ -3097,7 +3152,8 @@ class App(tk.Tk):
             return f
         bar = tk.Frame(f, bg=C["bg"])
         bar.pack(fill="x", pady=(0, px(12)))
-        self.c_find = IconButton(bar, "search", self._class_find, tip=t("tip_find"))
+        self.c_find = ttk.Button(bar, text=t("class_refresh"), image=icon_image("refresh", C["btn_icon"], 16),
+                                 compound="left", command=self._class_refresh)
         self.c_find.pack(side="left")
         for icon, cmd, tip in (("plus", self._class_add, "tip_add_ip"), ("check_all", self._class_all, "tip_select_all"),
                                ("trash", self._class_remove, "class_remove")):
@@ -3177,6 +3233,25 @@ class App(tk.Tk):
     def _class_save(self):
         self.settings["class_hosts"] = [{"host": h, "name": tile.name} for h, tile in self.tiles.items()]
         save_settings(self.settings)
+
+    def _class_refresh(self):
+        """Кнопка «Оновити»: рве всі з'єднання, під'єднується наново й шукає ПК у мережі."""
+        for host in list(self.tiles):
+            old = self.remotes.pop(host, None)
+            if old:
+                old.close()
+            self._class_connect(host)
+            remote = self.remotes.get(host)
+            if remote and old:  # блокування переживає перепідключення
+                remote.locked, remote.look = old.locked, old.look
+            self.tiles[host].set_state(False, "row_connecting")
+        self._class_views()
+        self._class_find()
+
+    def _lock_look(self):
+        look = classroom.clean_look(self.settings.get("lock_look"))
+        look["text"] = look["text"] or t("look_default")
+        return look
 
     def _class_find(self, manual=True):
         """Пошук ПК. Поки відкрито «Кабінет», сам повторюється: нові ПК з'являються без натискань."""
@@ -3354,7 +3429,7 @@ class App(tk.Tk):
         for h in chosen:
             self.tiles[h].locked = on
             self.tiles[h]._draw()
-        self._class_do("lock", on=on)
+        self._class_do("lock", on=on, **({"look": self._lock_look()} if on else {}))
         self._class_update()
 
     def _class_files(self):
@@ -3553,11 +3628,13 @@ class App(tk.Tk):
             return self._remote_update()
         if kind == "watch":
             return self._watch_notice(d["on"])
-        if self.lock_win and not d["on"]:
+        look = d.get("look")
+        if self.lock_win and (not d["on"] or look != self.lock_look):  # вимкнули або вчитель змінив вигляд
             self.lock_win.destroy()
             self.lock_win = None
-        elif d["on"] and not self.lock_win:
-            self.lock_win = self._lock_window()
+        if d["on"] and not self.lock_win:
+            self.lock_look = look
+            self.lock_win = self._lock_window(look)
 
     def _watch_window(self):
         """Позначка для учня: вчитель зараз бачить екран."""
@@ -3571,8 +3648,11 @@ class App(tk.Tk):
                      f"+{win.winfo_screenheight() - win.winfo_reqheight() - px(60)}")
         return win
 
-    def _lock_window(self):
-        """Закриває всі монітори монстриком, який дрімає. Ctrl+Alt+Del навмисно лишається доступним."""
+    def _lock_window(self, look=None):
+        """Закриває всі монітори монстриком, написом або кольором. Ctrl+Alt+Del навмисно лишається доступним."""
+        look = classroom.clean_look(look) if classroom else {"style": "monster"}
+        if look["style"] != "monster":
+            return self._plain_lock_window(look)
         win = tk.Toplevel(self)
         win.overrideredirect(True)
         win.protocol("WM_DELETE_WINDOW", lambda: None)
@@ -3628,6 +3708,34 @@ class App(tk.Tk):
                 win.focus_force()
                 win.after(250, hold)
         breathe()
+        hold()
+        return win
+
+    def _plain_lock_window(self, look):
+        """Екран блокування одним кольором, за бажанням із написом."""
+        win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        win.protocol("WM_DELETE_WINDOW", lambda: None)
+        x, y, w, h = 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
+        if sys.platform == "win32":
+            metric = ctypes.windll.user32.GetSystemMetrics
+            x, y, w, h = (metric(i) for i in (76, 77, 78, 79))
+        bg = look["color"]
+        win.configure(bg=bg, cursor="none")
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        if look["style"] == "text":
+            sh = win.winfo_screenheight()
+            tk.Label(win, text=look["text"] or t("look_default"), bg=bg, fg="#ffffff",
+                     font=(FONT, max(24, sh // 14), "bold"), wraplength=int(win.winfo_screenwidth() * 0.8),
+                     justify="center").place(relx=(win.winfo_screenwidth() / 2 - x) / w,
+                                             rely=(sh / 2 - y) / h, anchor="center")
+
+        def hold():
+            if win.winfo_exists():
+                win.attributes("-topmost", True)
+                win.lift()
+                win.focus_force()
+                win.after(250, hold)
         hold()
         return win
 

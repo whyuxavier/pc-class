@@ -25,8 +25,9 @@ key = c.teacher_key(folder)
 assert c.public_text(c.teacher_key(folder)) == c.public_text(key), "ключ зберігається"
 assert c.load_public("сміття") is None and c.load_public(None) is None and c.load_public("AAAA") is None
 
-seen = []
-agent = c.Agent(c.load_public(c.public_text(key)), lambda kind, on: seen.append((kind, on)), PORT, "127.0.0.1")
+seen, looks = [], []
+agent = c.Agent(c.load_public(c.public_text(key)),
+                lambda kind, on, look=None: (seen.append((kind, on)), look and looks.append(look)), PORT, "127.0.0.1")
 agent.start()
 
 
@@ -70,8 +71,24 @@ assert [d["error"] for d in of("result")] == [None, None, "err_command", None]
 
 remote.set_view(None)
 wait(lambda: seen[-1] == ("watch", False))
-remote.do("lock", on=True)
+assert c.clean_look({"style": "x", "color": "red", "text": "a" * 200}) == \
+    {"style": "monster", "color": c.LOOK_COLORS[0], "text": "a" * 80}
+remote.do("lock", on=True, look={"style": "text", "text": "  Стоп,   руки  вгору ", "color": "#a83232"})
 wait(lambda: seen[-1] == ("lock", True))
+assert looks[-1] == {"style": "text", "text": "Стоп, руки вгору", "color": "#a83232"}
+remote.do("lock", on=True, look={"style": "color", "color": "#1e6b4a"})  # учитель змінив вигляд
+wait(lambda: looks[-1]["style"] == "color")
+assert looks[-1]["color"] == "#1e6b4a"
+
+# «Оновити»: нове з'єднання замість старого, блокування й вигляд зберігаються
+again = c.Remote("127.0.0.1", key, lambda kind, host, **d: None, PORT)
+again.locked, again.look = True, {"style": "text", "text": "Знову", "color": "#111111"}
+again.start()
+wait(lambda: looks[-1]["text"] == "Знову")
+remote.close()
+time.sleep(2.5)  # LOCK_GRACE = 1: старе з'єднання зникло, а екран лишився заблокованим
+assert seen[-1] == ("lock", True)
+remote = again
 remote.close()  # вчитель зник: екран не лишається заблокованим
 wait(lambda: seen[-1] == ("lock", False), 15)
 

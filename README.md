@@ -88,9 +88,10 @@ How it works: the laptop sends the data to the first PC only. That PC splits the
 The switch at the top: **Files** is transfer only, **Classroom** shows the screens of all PCs and simple commands.
 
 - All screens at once; double-click opens one at full size (view only)
-- **Open**: a link in the browser or a program from the list on the selected PCs
+- **Refresh**: reconnect to all PCs and find new ones when a connection drops or a PC is missing
+- **Open**: a link in a new Chrome window (Edge if there is no Chrome) on top of all apps, or a program from the list on the selected PCs
 - **Files**: send to the selected PCs
-- **Lock**: the screen is covered by a random dozing pixel monster
+- **Lock**: the screen is covered by a random dozing pixel monster, your own text or a plain colour (chosen in the settings)
 - **Power**: restart, shut down or update the app on the selected PCs
 
 To make PCs appear here, install a [template](#classroom-template) with **Files and control** on them. With "Files only" the screen is never transmitted.

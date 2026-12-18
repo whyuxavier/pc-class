@@ -186,6 +186,120 @@ def list_apps():
     return apps
 
 
+LOOK_STYLES = ("monster", "text", "color")
+LOOK_COLORS = ("#1f3a68", "#1e6b4a", "#a83232", "#5b3a8c", "#c4661f", "#111111")
+
+
+def clean_look(look):
+    """Вигляд екрана блокування від учителя: лише відомі значення."""
+    look = look if isinstance(look, dict) else {}
+    style = look.get("style") if look.get("style") in LOOK_STYLES else "monster"
+    color = str(look.get("color") or "")
+    color = color if re.fullmatch(r"#[0-9a-fA-F]{6}", color) else LOOK_COLORS[0]
+    text = " ".join(str(look.get("text") or "").split())[:80]
+    return {"style": style, "color": color, "text": text}
+
+
+def find_browser():
+    """Chrome, а якщо його немає — Edge. None, якщо не знайдено жодного."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+    places = {
+        "chrome.exe": [r"Google\Chrome\Application\chrome.exe"],
+        "msedge.exe": [r"Microsoft\Edge\Application\msedge.exe"],
+    }
+    roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+    for exe, tails in places.items():
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exe) as k:
+                    path = winreg.QueryValue(k, None).strip('"')
+                if path and Path(path).is_file():
+                    return path
+            except OSError:
+                pass
+        for root in filter(None, roots):
+            for tail in tails:
+                path = Path(root) / tail
+                if path.is_file():
+                    return str(path)
+    return None
+
+
+def _browser_windows(exe_name):
+    """Видимі вікна браузера згори вниз."""
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    found = []
+
+    def exe_of(hwnd):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return os.path.basename(buf.value).lower()
+            return ""
+        finally:
+            kernel32.CloseHandle(handle)
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) and exe_of(hwnd) == exe_name:
+            found.append(hwnd)
+        return True
+    user32.EnumWindows(each, 0)
+    return found
+
+
+def bring_to_front(hwnd):
+    """Виводить вікно поверх усіх і робить активним, навіть якщо програма працює у фоні."""
+    import ctypes
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    user32.keybd_event(0x12, 0, 0, 0)  # коротке натискання Alt дозволяє фоновій програмі змінити активне вікно
+    user32.keybd_event(0x12, 0, 2, 0)
+    flags = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+    user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)  # HWND_TOPMOST
+    user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)  # і назад, щоб вікно не висіло над усім назавжди
+    user32.SetForegroundWindow(hwnd)
+
+
+def open_in_browser(url):
+    """Відкриває посилання в новому вікні Chrome (або Edge) поверх усіх програм."""
+    path = find_browser()
+    if not path:
+        return False
+    exe = os.path.basename(path).lower()
+    try:
+        before = set(_browser_windows(exe))
+        subprocess.Popen([path, "--new-window", url], close_fds=True)
+    except Exception:
+        return False
+
+    def raise_window():
+        try:
+            for _ in range(40):
+                time.sleep(0.25)
+                new = [h for h in _browser_windows(exe) if h not in before]
+                if new:
+                    time.sleep(0.3)
+                    return bring_to_front(new[0])
+            windows = _browser_windows(exe)
+            if windows:
+                bring_to_front(windows[0])
+        except Exception:
+            pass
+    threading.Thread(target=raise_window, daemon=True).start()
+    return True
+
+
 def open_target(kind, value):
     value = str(value or "").strip()
     if not value or len(value) > 2000:
@@ -193,6 +307,8 @@ def open_target(kind, value):
     if kind == "url":
         if not re.match(r"https?://[^\s]+$", value, re.I):
             raise ControlError("err_open")
+        if open_in_browser(value):
+            return
         target = value
     else:
         by_name = {name.casefold(): path for name, path in list_apps().items()}
@@ -212,7 +328,7 @@ def power(action):
 
 
 class Agent:
-    """Приймає команди вчителя. ui(kind, **d): "watch" on=…, "lock" on=…, "update"."""
+    """Приймає команди вчителя. ui(kind, **d): "watch" on=…, "lock" on=…, look=…, "update"."""
 
     def __init__(self, teacher_public, ui, port=PORT, bind=""):
         self.public, self.ui, self.port, self.bind = teacher_public, ui, port, bind
@@ -220,6 +336,7 @@ class Agent:
         self.guard = threading.Lock()
         self.sessions = 0
         self.locks = set()
+        self.look = clean_look(None)
         self.last_shot = 0.0
         self.shown = {"watch": False, "lock": False}
         self.tcp = self.udp = None
@@ -331,6 +448,8 @@ class Agent:
             open_target(request.get("kind"), request.get("value"))
             return {}, b""
         if cmd == "lock":
+            if request.get("on") and "look" in request:
+                self.look = clean_look(request["look"])
             (self.locks.add if request.get("on") else self.locks.discard)(sid)
             self._refresh()
             return {}, b""
@@ -348,12 +467,15 @@ class Agent:
 
     def _refresh(self):
         now = {"watch": bool(self.last_shot) and time.monotonic() - self.last_shot < WATCH_SECONDS,
-               "lock": bool(self.locks)}
+               "lock": dict(self.look) if self.locks else False}
         with self.guard:
             changed = [k for k in now if now[k] != self.shown[k]]
             self.shown = now
         for k in changed:
-            self.ui(k, on=now[k])
+            if k == "lock" and now[k]:
+                self.ui(k, on=True, look=now[k])
+            else:
+                self.ui(k, on=bool(now[k]))
 
 
 # ---------------------------------------------------------------- сторона вчителя
@@ -366,6 +488,7 @@ class Remote(threading.Thread):
         self.host, self.key, self.ui, self.port = host, key, ui, port
         self.view = None       # (ширина, пауза між знімками) або None, якщо дивитися не треба
         self.locked = False    # після повторного з'єднання блокування відновлюється
+        self.look = None       # вигляд екрана блокування
         self.online = False
         self.jobs = queue.Queue()
         self.stopped = threading.Event()
@@ -380,6 +503,8 @@ class Remote(threading.Thread):
     def do(self, cmd, **args):
         if cmd == "lock":
             self.locked = args["on"]
+            if args.get("look"):
+                self.look = args["look"]
         self.jobs.put(dict(args, cmd=cmd))
         self.wake.set()
 
@@ -423,7 +548,7 @@ class Remote(threading.Thread):
     def _serve(self, channel):
         have, last, last_view = "", 0.0, None
         if self.locked:
-            channel.send({"cmd": "lock", "on": True})
+            channel.send(dict({"cmd": "lock", "on": True}, **({"look": self.look} if self.look else {})))
             channel.recv()
         while not self.stopped.is_set():
             while not self.jobs.empty():
