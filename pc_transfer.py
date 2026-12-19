@@ -42,7 +42,7 @@ try:
 except ImportError:  # без Pillow і cryptography працює лише передача файлів
     classroom = None
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 NOTICE_SHOW = 5        # скільки секунд видно напис «Вчитель бачить екран»
 NOTICE_EVERY = 45 * 60  # як часто його повторювати
 DEFAULT_CODE = "1234"  # код, який діє, доки вчитель не встановить свій
@@ -1499,6 +1499,18 @@ def wake_running():
     kernel.SetEvent(ctypes.c_void_p(handle))
     kernel.CloseHandle(ctypes.c_void_p(handle))
     return True
+
+
+def run_setup_detached(args):
+    """Запускає інсталятор окремо від програми: він сам завершує pc-transfer.exe (installer.iss,
+    PrepareToInstall), тому не повинен бути дочірнім процесом, який зникне разом із програмою."""
+    if sys.platform != "win32":
+        return subprocess.Popen(args, close_fds=True)
+    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    try:
+        return subprocess.Popen(args, close_fds=True, creationflags=flags | 0x01000000)  # CREATE_BREAKAWAY_FROM_JOB
+    except OSError:
+        return subprocess.Popen(args, close_fds=True, creationflags=flags)
 
 
 class Tray:
@@ -3126,7 +3138,7 @@ class App(tk.Tk):
         elif kind == "dl_done":
             self._update_status(t("installing"))
             try:
-                subprocess.Popen([d["path"], "/SILENT", "/SP-", "/NOCANCEL", "/CLOSEAPPLICATIONS"])
+                run_setup_detached([d["path"], "/SILENT", "/SP-", "/NOCANCEL", "/CLOSEAPPLICATIONS"])
             except OSError as e:
                 return self._app_event("dl_error", {"err": short_err(e)})
             self.send_cancel.set()

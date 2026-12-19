@@ -2,7 +2,7 @@
 ; Build: build.bat or GitHub Actions. Version can be passed: ISCC /DAppVersion=1.2.0 installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.1.0"
+  #define AppVersion "2.1.1"
 #endif
 #define AppExe "pc-transfer.exe"
 
@@ -26,6 +26,8 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 ShowLanguageDialog=auto
+; the app hides to the tray instead of closing, so Restart Manager cannot close it: PrepareToInstall stops it
+CloseApplications=force
 
 [Languages]
 Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"
@@ -61,3 +63,26 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,PC Class}"; Flags: nowait postinstall skipifsilent
 ; after a silent update started from the app, launch it again
 Filename: "{app}\{#AppExe}"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent
+
+[Code]
+// Before copying files: stop every running pc-transfer.exe of this user (the app in the tray,
+// both PyInstaller processes, the copy that started this update) and wait until the exe is free.
+// Without this the update fails with "DeleteFile failed; code 5. Access is denied".
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExePath: String;
+  ResultCode, I: Integer;
+begin
+  Result := '';
+  ExePath := ExpandConstant('{app}\{#AppExe}');
+  for I := 1 to 20 do
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode);
+    if not FileExists(ExePath) then
+      Exit;
+    if DeleteFile(ExePath) then
+      Exit;
+    Sleep(500);
+  end;
+end;
