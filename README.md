@@ -92,7 +92,11 @@ The switch at the top: **Files** is transfer only, **Classroom** shows the scree
 - **Open**: a link in a new Chrome window (Edge if there is no Chrome) on top of all apps, or a program from the list on the selected PCs
 - **Files**: send to the selected PCs
 - **Lock**: the screen is covered by a random dozing pixel monster, your own text or a plain colour (chosen in the settings)
+- **My screen**: the selected PCs see your screen, either full screen (students only watch) or in a window (they can follow along). The app asks every time until you tick “Don't ask again”
+- **Message**: a short text in the middle of the screen and a countdown timer in the corner that ends with “Time is up”
 - **Power**: restart, shut down or update the app on the selected PCs
+- **Rename**: right-click a screen. Only the teacher sees the name; the Windows name of the PC does not change
+- **Swap places**: drag one screen onto another
 
 To make PCs appear here, install a [template](#classroom-template) with **Files and control** on them. With "Files only" the screen is never transmitted.
 
@@ -102,7 +106,7 @@ To make PCs appear here, install a [template](#classroom-template) with **Files 
 - Only the PC where the template was created can control the others: the teacher's key is stored in `%APPDATA%\PcTransfer\teacher.key` and is never copied to the USB drive. Do not share this file. If it is lost, create a new template and install it on all PCs.
 - Screens and commands are encrypted. Files are transferred without encryption.
 - A student cannot quit the app without the PIN but can end it in Task Manager. The PC then goes offline in Classroom.
-- Locking helps get attention but is not a security barrier: Ctrl+Alt+Del works. If the connection to the laptop is lost, the screen unlocks by itself in about 10–40 seconds.
+- Locking helps get attention but is not a security barrier: Ctrl+Alt+Del works. If the connection to the laptop is lost, the screen unlocks by itself in about 10–40 seconds. Sharing your screen stops by itself too.
 
 ## Settings
 
@@ -112,6 +116,7 @@ To make PCs appear here, install a [template](#classroom-template) with **Files 
 | Theme | Light, dark or as in Windows |
 | Folder for received files | Where files from a regular transfer are saved |
 | Group PIN | A fixed code the PC accepts files with. The default is `1234`. If empty, a random code is shown each time |
+| Sharing your screen | Ask every time, always full screen or always in a window |
 | Protect settings with this PIN | Settings can be changed only after entering the PIN, and the code is hidden on the Receive screen |
 | Start receiving with Windows | The app starts in the background and waits for files. The close button hides the window to an icon near the clock; “Quit” in the icon menu closes the app (after the PIN if protected) |
 
