@@ -92,7 +92,11 @@ Przełącznik u góry: **Pliki** to samo przesyłanie, **Pracownia** pokazuje ek
 - **Otwórz**: link w nowym oknie Chrome (gdy go nie ma — Edge) na wierzchu wszystkich aplikacji lub program z listy na wybranych komputerach
 - **Pliki**: wyślij na wybrane komputery
 - **Zablokuj**: ekran zakrywa losowy drzemiący pikselowy potworek, Twój napis albo sam kolor (wybór w ustawieniach)
+- **Mój ekran**: wybrane komputery widzą Twój ekran — na pełnym ekranie (uczniowie tylko patrzą) lub w oknie (mogą powtarzać kroki). Program pyta za każdym razem, dopóki nie zaznaczysz „Nie pytaj więcej”
+- **Wiadomość**: krótki tekst na środku ekranu i minutnik w rogu, który na końcu pokazuje „Czas minął”
 - **Zasilanie**: uruchom ponownie, wyłącz lub zaktualizuj program na wybranych komputerach
+- **Zmień nazwę**: prawy przycisk myszy na ekranie. Nazwę widzi tylko nauczyciel, nazwa komputera w Windows się nie zmienia
+- **Zamień miejscami**: przeciągnij jeden ekran na drugi
 
 Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pracowni) z opcją **Pliki i sterowanie**. Przy opcji „Tylko pliki” ekran nigdy nie jest przesyłany.
 
@@ -102,7 +106,7 @@ Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pr
 - Sterować można tylko z komputera, na którym utworzono szablon: klucz nauczyciela jest w `%APPDATA%\PcTransfer\teacher.key` i nie trafia na pendrive. Nie udostępniaj tego pliku. Jeśli zginie, utwórz nowy szablon i zainstaluj go na wszystkich komputerach.
 - Ekrany i polecenia są szyfrowane. Pliki są przesyłane bez szyfrowania.
 - Uczeń nie zamknie programu bez kodu PIN, ale może zakończyć go w Menedżerze zadań. Komputer zniknie wtedy z „Pracowni”.
-- Blokada pomaga zwrócić uwagę, ale nie jest zabezpieczeniem: Ctrl+Alt+Del działa. Po utracie połączenia ekran odblokuje się sam po około 10–40 sekundach.
+- Blokada pomaga zwrócić uwagę, ale nie jest zabezpieczeniem: Ctrl+Alt+Del działa. Po utracie połączenia ekran odblokuje się sam po około 10–40 sekundach. Pokaz Twojego ekranu również zatrzyma się sam.
 
 ## Ustawienia
 
@@ -112,6 +116,7 @@ Aby komputery pojawiły się tutaj, zainstaluj na nich [szablon](#szablon-dla-pr
 | Motyw | Jasny, ciemny lub zgodny z Windows |
 | Folder na odebrane pliki | Gdzie zapisywane są pliki z zwykłego przesyłania |
 | Grupowy kod PIN | Stały kod, z którym komputer odbiera pliki. Domyślny to `1234`. Jeśli pole jest puste, za każdym razem pokazywany jest losowy kod |
+| Pokaz Twojego ekranu | Pytaj za każdym razem, zawsze pełny ekran lub zawsze w oknie |
 | Chroń ustawienia tym kodem PIN | Ustawienia można zmienić dopiero po wpisaniu kodu PIN, a na ekranie Odbierz kod jest ukryty |
 | Uruchamiaj odbiór razem z Windows | Program startuje w tle i czeka na pliki. Krzyżyk chowa okno do ikony obok zegara, a „Zakończ” w menu ikony zamyka program (przy ochronie po podaniu kodu PIN) |
 

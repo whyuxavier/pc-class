@@ -42,9 +42,10 @@ try:
 except ImportError:  # без Pillow і cryptography працює лише передача файлів
     classroom = None
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.2.0"
 NOTICE_SHOW = 5        # скільки секунд видно напис «Вчитель бачить екран»
 NOTICE_EVERY = 45 * 60  # як часто його повторювати
+TIMER_OVER_SHOW = 30   # скільки секунд видно «Час вийшов»
 DEFAULT_CODE = "1234"  # код, який діє, доки вчитель не встановить свій
 TCP_PORT = 50505
 UDP_PORT = 50506
@@ -147,7 +148,42 @@ STRINGS = {
     "class_remove": ("Прибрати зі списку", "Remove from list"),
     "class_add_prompt": ("IP або діапазон, наприклад 192.168.1.21-30:", "IP or range, e.g. 192.168.1.21-30:"),
     "class_selected": ("Вибрано: {n}", "Selected: {n}"),
-    "class_hint": ("Клацніть, щоб вибрати. Двічі — відкрити екран.", "Click to select, double-click to open a screen."),
+    "class_hint": ("Клац — вибрати, двічі — відкрити, права кнопка — перейменувати. Екрани можна міняти місцями мишею.",
+                   "Click to select, double-click to open, right-click to rename. Drag a screen to swap places."),
+    "class_view": ("Відкрити екран", "Open the screen"),
+    "class_rename": ("Перейменувати…", "Rename…"),
+    "rename_title": ("Назва комп'ютера", "Computer name"),
+    "rename_prompt": ("Назву видно лише вам. Порожнє поле поверне «{name}».",
+                      "Only you see this name. Leave it empty to restore “{name}”."),
+    "class_show": ("Мій екран", "My screen"),
+    "class_show_stop": ("Зупинити показ", "Stop sharing"),
+    "show_title": ("Показати ваш екран ({n})", "Share your screen ({n})"),
+    "show_mode": ("Показ вашого екрана", "Sharing your screen"),
+    "show_ask": ("Запитувати", "Ask"),
+    "show_full": ("На весь екран", "Full screen"),
+    "show_window": ("У вікні", "In a window"),
+    "show_full_hint": ("На весь екран: учні лише дивляться", "Full screen: students only watch"),
+    "show_window_hint": ("У вікні: учні можуть повторювати за вами", "In a window: students can follow along"),
+    "show_never_ask": ("Не запитувати більше (змінити можна в налаштуваннях)",
+                       "Don't ask again (you can change this in Settings)"),
+    "show_start": ("Показати", "Share"),
+    "show_on": ("Учні бачать ваш екран: {n}", "Students see your screen: {n}"),
+    "show_stop": ("Зупинити", "Stop"),
+    "teacher_screen": ("Екран учителя", "Teacher's screen"),
+    "class_say": ("Повідомлення", "Message"),
+    "say_title": ("Повідомлення й таймер ({n})", "Message and timer ({n})"),
+    "say_text": ("Повідомлення", "Message"),
+    "say_timer": ("Таймер, хвилин", "Timer, minutes"),
+    "say_sent": ("Надіслано на {n} ПК.", "Sent to {n} PCs."),
+    "warn_say": ("Напишіть повідомлення або вкажіть час таймера.", "Type a message or set the timer."),
+    "warn_minutes": ("Вкажіть від 0,5 до 300 хвилин.", "Enter 0.5 to 300 minutes."),
+    "say_from": ("Повідомлення від учителя", "Message from the teacher"),
+    "say_ok": ("Зрозуміло", "Got it"),
+    "timer_left": ("Таймер {time}", "Timer {time}"),
+    "timer_stop": ("Зупинити таймер", "Stop the timer"),
+    "timer_over": ("Час вийшов", "Time is up"),
+    "err_old": ("оновіть програму на цьому ПК («Живлення» → «Оновити програму»)",
+                "update the app on this PC (Power → Update the app)"),
     "ask_restart": ("Перезавантажити вибрані ПК ({n})? Незбережена робота учнів втратиться.",
                     "Restart the selected PCs ({n})? Students' unsaved work will be lost."),
     "ask_shutdown": ("Вимкнути вибрані ПК ({n})? Незбережена робота учнів втратиться.",
@@ -477,7 +513,38 @@ POLISH = {
     "class_remove": "Usuń z listy",
     "class_add_prompt": "IP lub zakres, np. 192.168.1.21-30:",
     "class_selected": "Wybrano: {n}",
-    "class_hint": "Kliknij, aby wybrać. Dwukrotnie — otworzyć ekran.",
+    "class_hint": "Kliknij — wybierz, dwukrotnie — otwórz, prawy przycisk — zmień nazwę. Przeciągnij, aby zamienić miejscami.",
+    "class_view": "Otwórz ekran",
+    "class_rename": "Zmień nazwę…",
+    "rename_title": "Nazwa komputera",
+    "rename_prompt": "Tę nazwę widzisz tylko Ty. Puste pole przywróci „{name}”.",
+    "class_show": "Mój ekran",
+    "class_show_stop": "Zatrzymaj pokaz",
+    "show_title": "Pokaż swój ekran ({n})",
+    "show_mode": "Pokaz Twojego ekranu",
+    "show_ask": "Pytaj",
+    "show_full": "Pełny ekran",
+    "show_window": "W oknie",
+    "show_full_hint": "Pełny ekran: uczniowie tylko patrzą",
+    "show_window_hint": "W oknie: uczniowie mogą powtarzać kroki",
+    "show_never_ask": "Nie pytaj więcej (można zmienić w ustawieniach)",
+    "show_start": "Pokaż",
+    "show_on": "Uczniowie widzą Twój ekran: {n}",
+    "show_stop": "Zatrzymaj",
+    "teacher_screen": "Ekran nauczyciela",
+    "class_say": "Wiadomość",
+    "say_title": "Wiadomość i minutnik ({n})",
+    "say_text": "Wiadomość",
+    "say_timer": "Minutnik, minuty",
+    "say_sent": "Wysłano na {n} PC.",
+    "warn_say": "Wpisz wiadomość lub ustaw minutnik.",
+    "warn_minutes": "Podaj od 0,5 do 300 minut.",
+    "say_from": "Wiadomość od nauczyciela",
+    "say_ok": "Rozumiem",
+    "timer_left": "Minutnik {time}",
+    "timer_stop": "Zatrzymaj minutnik",
+    "timer_over": "Czas minął",
+    "err_old": "zaktualizuj program na tym PC (Zasilanie → Zaktualizuj program)",
     "ask_restart": "Uruchomić ponownie wybrane komputery ({n})? Niezapisana praca uczniów zostanie utracona.",
     "ask_shutdown": "Wyłączyć wybrane komputery ({n})? Niezapisana praca uczniów zostanie utracona.",
     "open_title": "Otwórz na wybranych komputerach ({n})",
@@ -1739,6 +1806,20 @@ ICON_MASKS = {
         30: "eNqNU2G5wyAMRAISnoRKmIRKmIQ5KA6Kg80BOCgOWgfUAXFwL6Fh395rtzU/2i9cyCWXYMxZs0MIg30DdgVspTtGJ4AImI5RIBoTgUOwB/r2/XM+I49DAYlDKMOYMbeYK9Sue89YLsYz3arR/coFeE5Re7vtmLSKm/wdoApcplKmi2kZnRIFo2Fi9dCERrwAd7nJ1N4xqdy+A4smYZjlS1jFWZFYVAab4LZWUODF8Si10uc0fioHbYxeRHlB7ayZszhZM88KM/jYqmI981bVg+EmZNx3FLWjFzUSUfqnxmclLQs+sjS5TYGpw8jztN8nyNGLaEgig4hCzq9Y+nOb89y6UGdzvJOJl7m05vfbTlIMde9eiovR2dMPy/wCu4IPag==",
         40: "eNqdVW2BgzAMnYRKmIQ6oBLOAThYHQwHwwE4aB2Ag+KgOGgd9BLoR7bb1t36p1t45OPlJZxOX5+m+QDEVIAzshrMhf24CtCEeMxbGAeE5lzDxd/h+hA8RGQ+BFkJO+E9vQgslLOqbbDWH/z/Az9U0yoblCCwMeSzHRZfLGOGDcW4Rj7YWmxDhJ3xuZTwxE+ZNjb5ZA3RKBML5/ukz4kpmclYCYXt7dYS8sBhn3E2x7sdOV1pI/vSBPWqb0hVymfJ1WPl27JsITlBxpbse43JoufUj700SaiKQA13l3hm4LGDW9/B9vfcEXbJqSC97kEPgPPPcA+6YTbHtdkQ4xqSniF14GiwkdRRgHMqEykPdp5t5gULn6nYS5eicKKBjAA42RhRfsjeIkOlv0TkvBuGjt+NQv8/XaFOzeUCL7qyB9gIHJsrWpNOqe4TCcz81f1RfTzusLhimehcar/pTmg6l1p0evNaPJvjtehqfbcP5LGpmKvsjX0EOFe1PVT6tlT2ZFwYvrpQd44m9sGKFuL7b8DpF0fv1q4=",
     },
+    "screen": {
+        16: "eNpjYEADDvNXwcFcSwaFHwcR/KNfpYP+syDUsvwPCv3PCGRwPXjABRL4Hwbmc+39+XMvF4Lf/2bXrjd9CL6C0qpVigoIPgPD8uUMDMh8BQUo3+R/aSgQZGWByIL/FgxNn/7DwecemEtWrULygsLyVY8fr1qmgMQ/dgyJjwwA1bVQkA==",
+        20: "eNpjYMAG1IJCkUCQAlCo5O9/FPA7jYHn17lwZHWR179xav2vRzWq4b+mNlSM//VrfqiYFlSM/+T//yf5UcR4Tv5/9er/SR5kMbv/TVeuNP23Q9ErwXDlCpBAEWNguHyZgQFdLDUVLqbyvwvVfR3/lZnufl+3CgTOnAFTa788YmLQOfYH2bt/Thsj9ADtRQVOoaGPHoWGOiEJScJ0SqGqy8tDVYcGAD4ffbY=",
+        25: "eNpjYCAdxJ94+w4VvDkUCBRP/o8NhDAwXPjfbIwOJvw/w8Dw+b8ShumK/78wMHz5rwjlxj2Pg7IU/n9FkrD++f+nNRYJ609AOz9ZY0iYf/r/AAg/maNLzP6/u+9/3+7/s9ElZFI5u/53cabKYFrOAJTA6iqG1v+t2CVkOmSQJT78V8Pwucr/jwwMB/5vDgsFg6jWKAgjdOX/owwMVt+wBO5vV6A+vWm7IQDoQShrjhmKyQjnIgFmXWPjhf8XGhvrMqFKTIIbPxFVIuPVu3ef/35+9+5VBgO5AADgBcUs",
+        30: "eNpjYKAIqKWVYwGJcmDJsl//sYLvSUBJp3//cYDfJgwMM/+/18Rmn/nX/1MYGPb9P4jdOQf/72Vg2P9/P0KkpwfBBksgy878/38mTtlmkFuaccg2Q5zajFW27v//l2BUh0328/+Hkf//Rz78/xmbbOZqRYf//x0UV2ficDNIFreP8Mvq/v+vi1uWISQELazwhPM+Boap/79aYJPU/vB/BgOD6W9c8fvPHqgo6Tt2yV8lYDPkEjugYNn//8tg7FQVdLtQ/MtAtCz/FYSNV/jRZXWQHaSDoTkE5JT160FkCAM1AAArOBp2",
+        40: "eNpjYBg4oJo/fxVOsKRGDqqs+Pt/vOBjOFhZ1H9C4J87UBnz6///f2zFbe/Wv///32VkYNACavDE5/pEoAI1BoYgIMWCTx0LUEEQA0MokGLEGxxABWFY1CX9/p1EhDrb3////7YlqM72MygkPtsSUAdRhqoQizrrT7Cw/eqIR50JyLTrYPT/sxFudfOA7LZV//+vagMy5uFWlwxUxgBSx9D6/38yHveZmzNA1IFZ+MMZoo5wfBCrbsX//yuIUZeM5AV86pC9gFcd9nRlAaT08SlTAiqwYWBg//b//72kUCRQVYXMS7wATGfcQPXVBPPb/z5w+l9JSNkhLmhInP+BW9HnQ/nMWN2NER84APXUJa8AFRSP//9/DKJXJOFQZo7uBTPK1EHtXX/z5nq89tIVAAA2qfZM",
+    },
+    "message": {
+        16: "eNpjYEADbktXwcESVwa13/sQ/P2/VEL/MyHUMv8PCfuPrPl/GF35kv/9wv5zrf7zHwbu8Ib93/smMRQK/HgZ7P+/MUDxn70sChcAe5tA5A==",
+        20: "eNpjYMAG9EJRgA5QqOE/KvhXwyDy+0wYsrKwc78Ftf43oBrV8F9rOIgxLf0vDxTjX/sbORD2Mmj97z/5f88qBKjlZdD8/+d/E1qIctz614ARzBwSGEIAgr5lNQ==",
+        25: "eNpjYCAd5Fx7hw6uZgLFC/5jAzkMDPf+1xqjAcOG/7cZGL7+V8AwXeH/11EJIiUU/3+BSDDquaCAKf+vgCUkTmDERwxIwuLa/8937iKB23uCGEASz/4/UsIS5c//YxdnCHt8XImkxAMALcuf0Q==",
+        30: "eNpjYKAI6BeVYwFFumDJtn//sYJ/rUBJ//84gQ8Dw6r/b1Sw2af67v8KBob9/w9gd86B//tBsvuxy+4flR30suf/74LKckRipKsV//83Q2SVbmNLOE9EwLJKD7HIfV4lD7b8BlCyjQW75ftACptxpfU2fJIM7C07ksnMRAAGSeJ8",
+        40: "eNpjYBg4oNe2chVOsLJFB6KKsf3ff7zgbwtYXcl/giAfqIz74///Xzfgtnfjt///33MyMDgD1dvjc70LUIEDA0MokMLrS0agglAGhjBC6hiACsJG1Y2qG2HqOIEKggir4+gGKtCFq1Na8BJ3Pr/AAFNn+xFPcfDNDKbO9jMeZRdAysDqwMrmh2IFwboQd4LUgZS1ESj8giGGE1LGoPyXKGXA8u/P/7/1xBS7Cn5K1CvDASMilUA=",
+    },
 }
 
 _icon_cache = {}
@@ -1941,24 +2022,105 @@ class HostList(tk.Frame):
                 for h, r in self.rows.items()]
 
 
-class ScreenTile(tk.Frame):
-    """Один ПК у сітці: екран, назва, стан. Клац — вибрати, двічі — відкрити."""
+class Tip:
+    """Підказка звичайної кнопки. Показується, лише коли на кнопці немає напису."""
 
-    def __init__(self, parent, host, name, on_select, on_open):
+    def __init__(self, button, text):
+        self.button, self.text, self.job, self.win = button, text, None, None
+        button.bind("<Enter>", self._enter, add="+")
+        for event in ("<Leave>", "<Button-1>", "<Destroy>"):
+            button.bind(event, self._hide, add="+")
+
+    def _enter(self, _e):
+        if not self.button.cget("text"):
+            self.job = self.button.after(450, self._show)
+
+    def _show(self):
+        self.job, b = None, self.button
+        win = self.win = tk.Toplevel(b)
+        win.wm_overrideredirect(True)
+        tk.Label(win, text=self.text(), bg=C["text"], fg=C["card"], font=(FONT, 9), padx=px(8), pady=px(4)).pack()
+        win.update_idletasks()
+        x = b.winfo_rootx() + b.winfo_width() // 2 - win.winfo_reqwidth() // 2
+        x = max(0, min(x, b.winfo_screenwidth() - win.winfo_reqwidth()))
+        win.wm_geometry(f"+{x}+{b.winfo_rooty() + b.winfo_height() + px(6)}")
+
+    def _hide(self, _e):
+        if self.job:
+            self.button.after_cancel(self.job)
+            self.job = None
+        if self.win:
+            self.win.destroy()
+            self.win = None
+
+
+class ScreenTile(tk.Frame):
+    """Один ПК у сітці: екран, назва, стан. Клац — вибрати, двічі — відкрити, потягнути — поміняти місцями."""
+
+    def __init__(self, parent, host, name, alias, on_select, on_open, on_menu, on_drag):
         super().__init__(parent, bg=C["card"], highlightthickness=2, highlightbackground=C["border"], cursor="hand2")
-        self.host, self.name, self.on_select = host, name, on_select
-        self.selected = self.online = self.locked = False
+        self.host, self.name, self.alias, self.on_select, self.on_drag = host, name, alias, on_select, on_drag
+        self.selected = self.online = self.locked = self.showing = self.target = False
         self.photo, self.size, self.note = None, (0, 0), "row_connecting"
+        self.press, self.dragging = None, False
         self.cv = tk.Canvas(self, bg=C["trough"], highlightthickness=0, bd=0)
         self.cv.place(x=px(4), y=px(4))
-        self.name_lbl = tk.Label(self, text=name or host, bg=C["card"], fg=C["text"], font=(FONT, 9, "bold"), anchor="w")
-        self.note_lbl = tk.Label(self, bg=C["card"], fg=C["muted"], font=(FONT, 9), anchor="e")
-        self.note_lbl.place(relx=1, rely=1, x=-px(6), y=-px(3), anchor="se")
+        self.name_lbl = tk.Label(self, text=self.title, bg=C["card"], fg=C["text"], font=(FONT, 9, "bold"), bd=0, pady=0,
+                                 anchor="w")
+        self.note_lbl = tk.Label(self, bg=C["card"], fg=C["muted"], font=(FONT, 9), bd=0, pady=0,
+                                 anchor="e")
         self.name_lbl.place(x=px(6), rely=1, y=-px(3), anchor="sw")
+        self.note_lbl.place(relx=1, rely=1, x=-px(6), y=-px(3), anchor="se")
+        self.note_lbl.lift()  # довга назва не закриває значок
+
+        def double(_e):
+            self.press = None
+            self.select(True)
+            on_open(host)
         for w in (self, self.cv, self.name_lbl, self.note_lbl):
-            w.bind("<Button-1>", lambda e: self.select(not self.selected))
-            w.bind("<Double-Button-1>", lambda e: (self.select(True), on_open(host)))
+            w.bind("<Button-1>", self._press)
+            w.bind("<B1-Motion>", self._motion)
+            w.bind("<ButtonRelease-1>", self._release)
+            w.bind("<Double-Button-1>", double)
+            w.bind("<Button-3>", lambda e: on_menu(host, e))
         self._draw()
+
+    @property
+    def title(self):
+        """Назва, яку дав учитель, а без неї — ім'я ПК у Windows."""
+        return self.alias or self.name or self.host
+
+    def _press(self, e):
+        self.press, self.dragging = (e.x_root, e.y_root), False
+
+    def _motion(self, e):
+        if not self.press:
+            return
+        if not self.dragging and max(abs(e.x_root - self.press[0]), abs(e.y_root - self.press[1])) < px(8):
+            return
+        self.dragging = True
+        self.on_drag(self.host, e.x_root, e.y_root, False)
+
+    def _release(self, e):
+        pressed, self.press = self.press, None
+        if self.dragging:
+            self.dragging = False
+            self.on_drag(self.host, e.x_root, e.y_root, True)
+        elif pressed:
+            self.select(not self.selected)
+
+    def rename(self, alias):
+        self.alias = alias
+        self.name_lbl.config(text=self.title)
+
+    def set_target(self, on):
+        """Місце, куди впаде екран, який зараз тягнуть."""
+        if on != self.target:
+            self.target = on
+            self._border()
+
+    def _border(self):
+        self.config(highlightbackground=C["ok"] if self.target else C["accent"] if self.selected else C["border"])
 
     def resize(self, width):
         size = (width - px(12), int((width - px(12)) * 9 / 16))
@@ -1970,14 +2132,14 @@ class ScreenTile(tk.Frame):
     def select(self, on):
         if on != self.selected:
             self.selected = on
-            self.config(highlightbackground=C["accent"] if on else C["border"])
+            self._border()
             self.on_select()
 
     def set_state(self, online, note="", name=""):
         self.online, self.note = online, note
         if name:
             self.name = name
-            self.name_lbl.config(text=name)
+            self.name_lbl.config(text=self.title)
         if not online:
             self.photo = None
         self._draw()
@@ -1999,8 +2161,46 @@ class ScreenTile(tk.Frame):
         elif w:
             self.cv.create_text(w / 2, h / 2, text=t(self.note) if self.note else "…", fill=C["muted"],
                                 font=(FONT, 9), width=w - 8, justify="center")
-        self.note_lbl.config(image=icon_image("lock", C["accent"], 16) if self.locked else "",
+        icon = "lock" if self.locked else "screen" if self.showing else ""
+        self.note_lbl.config(image=icon_image(icon, C["accent"], 16) if icon else "",
                              text=t(self.note) if self.photo and self.note else "", compound="right", fg=C["err"])
+
+
+def clock_text(seconds):
+    """Час таймера: 4:05 або 1:20:00."""
+    n = max(0, int(-(-seconds // 1)))
+    return f"{n // 3600}:{n // 60 % 60:02}:{n % 60:02}" if n >= 3600 else f"{n // 60}:{n % 60:02}"
+
+
+def corner(win, up=0):
+    """Ставить маленьке вікно в нижній правий кут над панеллю завдань."""
+    win.update_idletasks()
+    win.geometry(f"+{win.winfo_screenwidth() - win.winfo_reqwidth() - px(12)}"
+                 f"+{win.winfo_screenheight() - win.winfo_reqheight() - px(60) - up}")
+
+
+def make_draggable(win, handle):
+    grab = [0, 0]
+
+    def press(e):
+        grab[:] = e.x_root - win.winfo_x(), e.y_root - win.winfo_y()
+    handle.bind("<Button-1>", press)
+    handle.bind("<B1-Motion>", lambda e: win.geometry(f"+{e.x_root - grab[0]}+{e.y_root - grab[1]}"))
+    handle.config(cursor="fleur")
+
+
+def hide_from_capture(win):
+    """Вікно видно лише на цьому ПК, на знімки екрана воно не потрапляє (Windows 10 2004 і новіші)."""
+    if sys.platform != "win32":
+        return
+    try:
+        win.update_idletasks()
+        user32 = ctypes.windll.user32
+        user32.GetAncestor.restype = ctypes.c_void_p
+        hwnd = user32.GetAncestor(ctypes.c_void_p(win.winfo_id()), 2)  # GA_ROOT
+        user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)   # WDA_EXCLUDEFROMCAPTURE
+    except Exception:
+        pass
 
 
 def fit_photo(image, width, height):
@@ -2021,7 +2221,7 @@ class App(tk.Tk):
         LANG = self.settings.get("lang") if self.settings.get("lang") in LANGS else system_language()
         self._pick_font()
         enable_editing(self)
-        w = min(int(820 * (1 + (SCALE - 1) * 0.5)), self.winfo_screenwidth() - 40)
+        w = min(int(960 * (1 + (SCALE - 1) * 0.5)), self.winfo_screenwidth() - 40)
         h = min(int(720 * (1 + (SCALE - 1) * 0.5)), self.winfo_screenheight() - 80)
         self.geometry(f"{w}x{h}")
         self.minsize(min(740, w), min(640, h))
@@ -2048,6 +2248,9 @@ class App(tk.Tk):
         self.finding, self.find_next, self.find_count, self.find_job = False, False, 0, None
         self.full_view = self.open_dlg = self.lock_win = self.watch_win = self.lock_look = None
         self.watched, self.notice_time = False, -NOTICE_EVERY
+        self.presenter = self.show_bar = self.drag_win = None          # учитель: показ екрана, перетягування
+        self.timer_end, self.timer_hosts, self.timer_job = 0.0, [], None  # учитель: таймер
+        self.show_win = self.say_win = self.timer_win = None            # учень
         self.tray, self.quitting = None, False
         self._build(start)
         self._start_agent()
@@ -2525,6 +2728,8 @@ class App(tk.Tk):
         self.send_cancel.set()
         self.group_cancel.set()
         self._stop_server()
+        if self.presenter:
+            self.presenter.close()
         if self.agent:
             self.agent.close()
         for remote in self.remotes.values():
@@ -2759,7 +2964,7 @@ class App(tk.Tk):
 
     def _settings_page(self, body, win):
         def section(text, first=False):
-            ttk.Label(body, text=text, style="Bold.TLabel").pack(anchor="w", pady=(0 if first else 16, 6))
+            ttk.Label(body, text=text, style="Bold.TLabel").pack(anchor="w", pady=(0 if first else 12, 6))
 
         def radios(var, options):
             row = tk.Frame(body, bg=C["card"])
@@ -2837,6 +3042,11 @@ class App(tk.Tk):
                 swatches[color] = sw
             paint()
 
+        show_var = tk.StringVar(value=self.settings.get("show_mode", "ask"))
+        if classroom and not self.settings.get("teacher_pub"):
+            section(t("show_mode"))
+            radios(show_var, [(v, t("show_" + v)) for v in ("ask", "full", "window")])
+
         def save():
             global LANG
             new_code = code_var.get().strip()
@@ -2852,6 +3062,7 @@ class App(tk.Tk):
             save_settings(self.settings)
             set_autostart(auto_var.get())
             self.settings["control"] = control_var.get()
+            self.settings["show_mode"] = show_var.get()
             if look_vars:
                 new_look = classroom.clean_look({"style": look_vars[0].get(), "text": look_vars[1].get(),
                                                  "color": look_vars[2].get()})
@@ -3172,13 +3383,27 @@ class App(tk.Tk):
             IconButton(bar, icon, cmd, tip=t(tip)).pack(side="left", padx=(px(6), 0))
         self.c_buttons = {}
         for name, icon, cmd in (("power", "power", self._class_power), ("lock", "lock", self._class_lock),
-                                ("files", "upload", self._class_files), ("open", "link", self._class_open)):
+                                ("files", "upload", self._class_files), ("open", "link", self._class_open),
+                                ("say", "message", self._class_say), ("show", "screen", self._class_show)):
             b = ttk.Button(bar, text=t("class_" + name), image=icon_image(icon, C["btn_icon"], 16), compound="left",
                            command=cmd)
             b.pack(side="right", padx=(px(6), 0))
             self.c_buttons[name] = b
-        self.c_status = ttk.Label(f, text="", style="Status.TLabel")
-        self.c_status.pack(side="bottom", anchor="w", pady=(px(8), 0))
+        self.c_labels = {b: b.cget("text") for b in (self.c_find, *self.c_buttons.values())}
+        for b in self.c_labels:
+            Tip(b, lambda b=b: self.c_labels[b])
+        self.c_bar, self.c_fitted = bar, None
+        bar.bind("<Configure>", lambda e: self._class_fit())
+        foot = tk.Frame(f, bg=C["bg"])
+        foot.pack(side="bottom", fill="x", pady=(px(8), 0))
+        self.c_timer = tk.Frame(foot, bg=C["bg"])
+        self.c_timer_lbl = tk.Label(self.c_timer, bg=C["bg"], fg=C["accent"], font=(FONT, 10, "bold"))
+        self.c_timer_lbl.pack(side="left", padx=(px(12), px(6)))
+        IconButton(self.c_timer, "close", self._timer_stop, tip=t("timer_stop"), size=22).pack(side="left")
+        self.c_status = ttk.Label(foot, text="", style="Status.TLabel")
+        self.c_status.pack(side="left")
+        if self.timer_job:
+            self.c_timer.pack(side="right")
 
         area = tk.Frame(f, bg=C["bg"])
         area.pack(fill="both", expand=True)
@@ -3199,17 +3424,41 @@ class App(tk.Tk):
                    command=lambda: self._settings_dialog("kit")).pack(pady=(px(14), 0))
         for h in self.settings.get("class_hosts", []):
             if isinstance(h, dict) and h.get("host"):
-                self._class_tile(h["host"], h.get("name", ""))
+                self._class_tile(h["host"], h.get("name", ""), h.get("alias", ""))
         self._class_update()
         return f
 
-    def _class_tile(self, host, name=""):
+    def _class_label(self, button, text, icon, color=None):
+        self.c_labels[button] = text
+        button.config(image=icon_image(icon, color or C["btn_icon"], 16))
+        if button.cget("text"):
+            button.config(text=text)
+
+    def _class_fit(self):
+        """Якщо кнопки не вміщаються в рядок, частина з них лишається без напису, з підказкою."""
+        room = self.c_bar.winfo_width()
+        now = (room, *self.c_labels.values())
+        if room < 50 or now == self.c_fitted:
+            return
+        self.c_fitted = now
+        order = [self.c_find] + [self.c_buttons[n] for n in ("power", "files", "open", "lock", "say", "show")]
+        for b in order:
+            b.config(text=self.c_labels[b])
+        for b in order:
+            need = sum(w.winfo_reqwidth() + px(6) for w in self.c_bar.winfo_children())
+            if need <= room:
+                break
+            b.config(text="")
+
+    def _class_tile(self, host, name="", alias=""):
         if host in self.tiles:
             return
-        tile = self.tiles[host] = ScreenTile(self.c_grid, host, name, self._class_update, self._class_full)
+        alias = alias or self.settings.get("class_names", {}).get(name, "")
+        tile = self.tiles[host] = ScreenTile(self.c_grid, host, name, alias, self._class_update, self._class_full,
+                                             self._class_menu, self._class_drag)
         remote = self.remotes.get(host)
         if remote:
-            tile.locked = remote.locked
+            tile.locked, tile.showing = remote.locked, bool(remote.show)
             tile.set_state(remote.online, "" if remote.online else "row_connecting")
             if remote.online and host in self.shots:
                 self.after_idle(lambda: tile.winfo_exists() and tile.size[0] and tile.set_image(self.shots[host]))
@@ -3243,8 +3492,99 @@ class App(tk.Tk):
         remote.start()
 
     def _class_save(self):
-        self.settings["class_hosts"] = [{"host": h, "name": tile.name} for h, tile in self.tiles.items()]
+        self.settings["class_hosts"] = [{"host": h, "name": tile.name, "alias": tile.alias}
+                                        for h, tile in self.tiles.items()]
         save_settings(self.settings)
+
+    # ---------- назви й порядок екранів
+    def _class_menu(self, host, e):
+        tile = self.tiles[host]
+        menu = tk.Menu(self, tearoff=False, bg=C["card"], fg=C["text"], activebackground=C["soft"],
+                       activeforeground=C["text"], font=(FONT, 10), bd=0)
+        menu.add_command(label=t("class_view"), command=lambda: self._class_full(host),
+                         state="normal" if tile.online else "disabled")
+        menu.add_command(label=t("class_rename"), command=lambda: self._class_rename(host))
+        menu.add_separator()
+        menu.add_command(label=t("class_remove"), command=lambda: self._class_remove([host]))
+        menu.tk_popup(e.x_root, e.y_root)
+
+    def _class_rename(self, host):
+        tile = self.tiles.get(host)
+        if not tile:
+            return
+        win, body = self._dialog(t("rename_title"))
+        var = tk.StringVar(value=tile.title)
+        entry = ttk.Entry(body, textvariable=var, width=36, font=(FONT, 11))
+        entry.pack(fill="x")
+        ttk.Label(body, text=t("rename_prompt", name=tile.name or host), style="Muted.TLabel", wraplength=px(320),
+                  justify="left").pack(anchor="w", pady=(px(8), px(16)))
+
+        def go(*_):
+            alias, live = " ".join(var.get().split())[:40], self.tiles.get(host)
+            win.destroy()
+            if live:
+                live.rename("" if alias in (live.name, host) else alias)
+                self._class_remember(live)
+                self._class_save()
+        ttk.Button(body, text=t("save"), style="Accent.TButton", command=go).pack(anchor="e")
+        win.bind("<Return>", go)
+        win.grab_set()
+        entry.focus_set()
+        entry.selection_range(0, "end")
+
+    def _class_remember(self, tile):
+        """Назва прив'язана до імені ПК у Windows, тож не загубиться, коли зміниться його адреса."""
+        if tile.name:
+            names = self.settings.setdefault("class_names", {})
+            names.pop(tile.name, None)
+            if tile.alias:
+                names[tile.name] = tile.alias
+
+    def _class_named(self, tile, name):
+        """ПК назвався. Інше ім'я за тією самою адресою — це вже інший комп'ютер."""
+        if not name or name == tile.name:
+            return
+        if tile.name or not tile.alias:
+            tile.alias = self.settings.get("class_names", {}).get(name, "")
+        tile.name = name
+        tile.rename(tile.alias)
+        self._class_remember(tile)
+
+    def _class_drag(self, host, x, y, done):
+        """Екран тягнуть мишею; на іншому екрані вони міняються місцями."""
+        def under(tile):
+            left, top = tile.winfo_rootx(), tile.winfo_rooty()
+            return left <= x < left + tile.winfo_width() and top <= y < top + tile.winfo_height()
+        target = next((h for h, tile in self.tiles.items() if h != host and under(tile)), None)
+        for h, tile in self.tiles.items():
+            tile.set_target(h == target and not done)
+        if done:
+            if self.drag_win:
+                self.drag_win.destroy()
+                self.drag_win = None
+            if target and host in self.tiles:
+                self._class_swap(host, target)
+            return
+        if not self.drag_win:
+            tile, win = self.tiles[host], tk.Toplevel(self)
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            tk.Label(win, text=tile.title, image=tile.photo or "", compound="top", bg=C["accent"], fg=C["card"],
+                     font=(FONT, 9, "bold"), padx=px(6), pady=px(4)).pack()
+            try:
+                win.attributes("-alpha", 0.85)
+            except tk.TclError:
+                pass
+            self.drag_win = win
+        self.drag_win.geometry(f"+{x + px(12)}+{y + px(12)}")
+
+    def _class_swap(self, a, b):
+        order = list(self.tiles)
+        i, j = order.index(a), order.index(b)
+        order[i], order[j] = b, a
+        self.tiles = {h: self.tiles[h] for h in order}
+        self._class_save()
+        self._class_layout()
 
     def _class_refresh(self):
         """Кнопка «Оновити»: рве всі з'єднання, під'єднується наново й шукає ПК у мережі."""
@@ -3254,8 +3594,8 @@ class App(tk.Tk):
                 old.close()
             self._class_connect(host)
             remote = self.remotes.get(host)
-            if remote and old:  # блокування переживає перепідключення
-                remote.locked, remote.look = old.locked, old.look
+            if remote and old:
+                remote.take_over(old)
             self.tiles[host].set_state(False, "row_connecting")
         self._class_views()
         self._class_find()
@@ -3304,7 +3644,18 @@ class App(tk.Tk):
         # ПК отримав іншу адресу: прибираємо його стару плитку, якщо вона не на зв'язку
         for host, tile in list(self.tiles.items()):
             if host not in found and not tile.online and tile.name and tile.name in new.values():
+                fresh = next(h for h, name in new.items() if name == tile.name)
+                order, old = list(self.tiles), self.remotes.get(host)
                 self._class_forget(host)
+                self._class_tile(fresh, new.pop(fresh), tile.alias)
+                order[order.index(host)] = fresh  # місце й назва лишаються
+                self.tiles = {h: self.tiles[h] for h in order}
+                self._class_connect(fresh)
+                if old and fresh in self.remotes:
+                    self.remotes[fresh].take_over(old)
+                    self.tiles[fresh].locked, self.tiles[fresh].showing = old.locked, bool(old.show)
+                self._class_save()
+                self._class_layout()
         if new:
             self._class_add_hosts(sorted(new.items(), key=lambda x: (x[1].casefold(), x[0])))
         for host in found:  # щойно ввімкнений ПК — не чекати наступної спроби
@@ -3359,11 +3710,12 @@ class App(tk.Tk):
             remote.close()
         self.shots.pop(host, None)
 
-    def _class_remove(self):
+    def _class_remove(self, hosts=None):
         hidden = self.settings.setdefault("class_hidden", [])
-        for host in self._class_chosen():
+        for host in hosts or self._class_chosen():
             hidden.append(host)  # автоматичний пошук не поверне його сам
             self._class_forget(host)
+        self._show_count()
         self._class_save()
         self._class_layout()
         self._class_update()
@@ -3373,8 +3725,14 @@ class App(tk.Tk):
         for b in self.c_buttons.values():
             b.state(["!disabled" if chosen else "disabled"])
         unlock = bool(chosen) and all(self.tiles[h].locked for h in chosen)
-        self.c_buttons["lock"].config(text=t("class_unlock" if unlock else "class_lock"),
-                                      image=icon_image("unlock" if unlock else "lock", C["btn_icon"], 16))
+        self._class_label(self.c_buttons["lock"], t("class_unlock" if unlock else "class_lock"),
+                          "unlock" if unlock else "lock")
+        if self.presenter:
+            self.c_buttons["show"].state(["!disabled"])
+            self._class_label(self.c_buttons["show"], t("class_show_stop"), "screen", C["accent"])
+        else:
+            self._class_label(self.c_buttons["show"], t("class_show"), "screen")
+        self._class_fit()
         self.c_status.config(text=t("class_selected", n=len(chosen)) if chosen else t("class_hint") if self.tiles else "",
                              foreground=C["muted"])
 
@@ -3448,7 +3806,7 @@ class App(tk.Tk):
         """Відкриває «Розіслати групі» з уже позначеними ПК."""
         chosen = self._class_chosen()
         for h in chosen:
-            self.hosts.add(h, self.tiles[h].name)
+            self.hosts.add(h, self.tiles[h].title)
         for h, row in self.hosts.rows.items():
             row["var"].set(h in chosen)
         self._go("group")
@@ -3522,13 +3880,191 @@ class App(tk.Tk):
         win.grab_set()
         self.remotes[chosen[0]].do("apps")
 
+    # ---------- учитель: показ свого екрана
+    def _dialog(self, title):
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.configure(bg=C["card"])
+        win.resizable(False, False)
+        win.transient(self)
+        body = tk.Frame(win, bg=C["card"])
+        body.pack(padx=px(22), pady=px(18), fill="both")
+        win.bind("<Escape>", lambda e: win.destroy())
+        set_titlebar(win, self._dark())
+        win.geometry(f"+{self.winfo_rootx() + px(120)}+{self.winfo_rooty() + px(90)}")
+        return win, body
+
+    def _class_online(self):
+        return [h for h in self._class_chosen() if self.tiles[h].online and h in self.remotes]
+
+    def _class_show(self):
+        if self.presenter:
+            return self._show_stop()
+        hosts = self._class_online()
+        if not hosts:
+            return
+        mode = self.settings.get("show_mode")
+        if mode in ("full", "window"):
+            return self._show_start(hosts, mode)
+        win, body = self._dialog(t("show_title", n=len(hosts)))
+        var = tk.StringVar(value=self.settings.get("show_last", "full"))
+        never = tk.BooleanVar(value=False)
+        for value in ("full", "window"):
+            ttk.Radiobutton(body, text=t(f"show_{value}_hint"), value=value, variable=var,
+                            style="Card.TRadiobutton").pack(anchor="w", pady=(0, px(8)))
+        ttk.Checkbutton(body, text=t("show_never_ask"), variable=never,
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(px(8), px(16)))
+
+        def go(*_):
+            self.settings["show_last"] = var.get()
+            if never.get():
+                self.settings["show_mode"] = var.get()
+            save_settings(self.settings)
+            win.destroy()
+            self._show_start(hosts, var.get())
+        ttk.Button(body, text=t("show_start"), style="Accent.TButton", command=go).pack(anchor="e")
+        win.bind("<Return>", go)
+        win.grab_set()
+        win.focus_set()
+
+    def _show_start(self, hosts, mode):
+        self.presenter = classroom.Presenter()
+        self.show_bar = self._show_window_bar()
+        self.iconify()  # учні бачать робочий стіл учителя, а не екрани одне одного
+        for host in hosts:
+            if host in self.remotes and host in self.tiles:
+                self.remotes[host].set_show((self.presenter, mode == "full"))
+                self.tiles[host].showing = True
+                self.tiles[host]._draw()
+        self._class_update()
+        self._show_count()
+        if self.presenter:
+            self.after(400, self.presenter.start)  # вікно програми встигає згорнутися
+
+    def _show_window_bar(self):
+        """Маленька панель «Учні бачать ваш екран» з кнопкою «Зупинити». На екранах учнів її немає."""
+        win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg="#1b1b1b")
+        win.label = tk.Label(win, bg="#1b1b1b", fg="#ffffff", font=(FONT, 10), padx=px(14), pady=px(9))
+        win.label.pack(side="left")
+        stop = tk.Label(win, text=t("show_stop"), bg="#c42b1c", fg="#ffffff", font=(FONT, 10, "bold"),
+                        padx=px(16), pady=px(8), cursor="hand2")
+        stop.pack(side="left")
+        stop.bind("<Button-1>", lambda e: self._show_stop())
+        make_draggable(win, win.label)
+        hide_from_capture(win)
+        return win
+
+    def _show_count(self):
+        """Оновлює кількість глядачів; якщо їх не лишилося, показ завершується."""
+        if not self.presenter:
+            return
+        n = sum(1 for tile in self.tiles.values() if tile.showing)
+        if not n:
+            return self._show_stop()
+        self.show_bar.label.config(text="●  " + t("show_on", n=n))
+        corner(self.show_bar)
+
+    def _show_stop(self):
+        if not self.presenter:
+            return
+        self.presenter.close()
+        self.presenter = None
+        for remote in self.remotes.values():
+            remote.set_show(None)
+        for tile in self.tiles.values():
+            if tile.showing:
+                tile.showing = False
+                tile._draw()
+        self.show_bar.destroy()
+        self.show_bar = None
+        if not self.quitting:
+            self.deiconify()
+            self.lift()
+        self._class_update()
+
+    # ---------- учитель: повідомлення й таймер
+    def _class_say(self):
+        hosts = self._class_online()
+        if not hosts:
+            return
+        win, body = self._dialog(t("say_title", n=len(hosts)))
+        ttk.Label(body, text=t("say_text"), style="Bold.TLabel").pack(anchor="w", pady=(0, px(6)))
+        box = tk.Text(body, width=46, height=3, wrap="word", relief="flat", highlightthickness=1,
+                      highlightbackground=C["border"], highlightcolor=C["accent"], bg=C["field"], fg=C["text"],
+                      insertbackground=C["text"], font=(FONT, 11), padx=px(8), pady=px(6))
+        box.pack(fill="x")
+        ttk.Label(body, text=t("say_timer"), style="Bold.TLabel").pack(anchor="w", pady=(px(16), px(6)))
+        row = tk.Frame(body, bg=C["card"])
+        row.pack(fill="x")
+        var = tk.StringVar()
+        ttk.Entry(row, textvariable=var, width=6, justify="center").pack(side="left", padx=(0, px(10)))
+        for n in (5, 10, 15, 20, 40):
+            ttk.Button(row, text=str(n), width=3, command=lambda n=n: var.set(str(n))).pack(side="left", padx=(0, px(6)))
+
+        def go(*_):
+            text, raw, seconds = classroom.clean_message(box.get("1.0", "end")), var.get().strip(), 0
+            if raw:
+                try:
+                    seconds = round(float(raw.replace(",", ".")) * 60)
+                except (ValueError, OverflowError):
+                    pass
+                if not 30 <= seconds <= classroom.MAX_TIMER:
+                    messagebox.showwarning(t("app_name"), t("warn_minutes"), parent=win)
+                    return "break"
+            if not text and not seconds:
+                messagebox.showwarning(t("app_name"), t("warn_say"), parent=win)
+                return "break"
+            win.destroy()
+            live = [h for h in hosts if h in self.remotes]
+            for host in live:
+                if text:
+                    self.remotes[host].do("say", text=text)
+                if seconds:
+                    self.remotes[host].do("timer", seconds=seconds)
+            if seconds:
+                self.timer_end = time.monotonic() + seconds
+                self.timer_hosts = list(set(self.timer_hosts) | set(live)) if self.timer_job else live
+                self._timer_tick()
+            self.c_status.config(text=t("say_sent", n=len(live)), foreground=C["muted"])
+            return "break"
+        ttk.Button(body, text=t("btn_send"), style="Accent.TButton", command=go).pack(anchor="e", pady=(px(18), 0))
+        win.bind("<Control-Return>", go)
+        win.grab_set()
+        box.focus_set()
+
+    def _timer_tick(self):
+        if self.timer_job:
+            self.after_cancel(self.timer_job)
+            self.timer_job = None
+        left = self.timer_end - time.monotonic()
+        if left <= 0:
+            self.c_timer.pack_forget()
+            return
+        self.c_timer_lbl.config(text=t("timer_left", time=clock_text(left)))
+        if not self.c_timer.winfo_manager():
+            self.c_timer.pack(side="right")
+        self.timer_job = self.after(250, self._timer_tick)
+
+    def _timer_stop(self):
+        for host in self.timer_hosts:
+            remote = self.remotes.get(host)
+            if remote:
+                remote.timer_end = 0.0
+                if remote.online:
+                    remote.do("timer", seconds=0)
+        self.timer_end, self.timer_hosts = 0.0, []
+        self._timer_tick()
+
     def _class_full(self, host):
         if not self.tiles[host].online:
             return
         if self.full_view:
             self.full_view["win"].destroy()
         win = tk.Toplevel(self)
-        win.title(f"{self.tiles[host].name or host} — {t('app_name')}")
+        win.title(f"{self.tiles[host].title} — {t('app_name')}")
         win.configure(bg="#000000")
         win.geometry(f"{self.winfo_screenwidth() * 4 // 5}x{self.winfo_screenheight() * 4 // 5}+{px(40)}+{px(30)}")
         cv = tk.Canvas(win, bg="#000000", highlightthickness=0)
@@ -3567,7 +4103,8 @@ class App(tk.Tk):
         if tile is None:
             return
         if kind == "state":
-            tile.set_state(d["online"], "" if d["online"] else d.get("error", "row_offline"), d.get("name", ""))
+            self._class_named(tile, d.get("name", ""))
+            tile.set_state(d["online"], "" if d["online"] else d.get("error", "row_offline"))
             if d["online"]:
                 self._class_save()
             else:
@@ -3592,7 +4129,14 @@ class App(tk.Tk):
                     dlg["apps"] = [str(a) for a in (d.get("reply") or {}).get("apps", [])]
                     dlg["fill"]()
             elif d.get("error"):
-                self.c_status.config(text=f"{tile.name or host}: {t(d['error'])}", foreground=C["err"])
+                error = d["error"]
+                if job["cmd"] in ("show", "say", "timer") and error == "err_command":
+                    error = "err_old"  # на учнівському ПК стара версія
+                if job["cmd"] == "show":
+                    tile.showing = False
+                    tile._draw()
+                    self._show_count()
+                self.c_status.config(text=f"{tile.title}: {t(error)}", foreground=C["err"])
 
     # ---------- режим «Кабінет»: учнівський ПК
     def _start_agent(self):
@@ -3600,7 +4144,8 @@ class App(tk.Tk):
             self.agent.close()
             self.agent = None
             self._agent_event("watch", {"on": False})
-            self._agent_event("lock", {"on": False})
+            for kind in ("lock", "show", "timer"):
+                self._agent_event(kind, {"on": False})
         public = classroom.load_public(self.settings.get("teacher_pub")) if classroom else None
         if not (public and self.settings.get("control")):
             return
@@ -3640,6 +4185,17 @@ class App(tk.Tk):
             return self._remote_update()
         if kind == "watch":
             return self._watch_notice(d["on"])
+        if kind == "say":
+            return self._say_window(d["text"])
+        if kind == "timer":
+            return self._timer_window(d.get("seconds", 0) if d["on"] else 0)
+        if kind == "show":
+            if self.show_win:
+                self.show_win.destroy()
+                self.show_win = None
+            if d["on"]:
+                self.show_win = self._teacher_window(d["full"])
+            return
         look = d.get("look")
         if self.lock_win and (not d["on"] or look != self.lock_look):  # вимкнули або вчитель змінив вигляд
             self.lock_win.destroy()
@@ -3656,9 +4212,144 @@ class App(tk.Tk):
         tk.Label(win, text="●  " + t("watching"), bg="#1b1b1b", fg="#ffffff", font=(FONT, 9),
                  padx=px(12), pady=px(6)).pack()
         win.update_idletasks()
-        win.geometry(f"+{win.winfo_screenwidth() - win.winfo_reqwidth() - px(12)}"
-                     f"+{win.winfo_screenheight() - win.winfo_reqheight() - px(60)}")
+        up = self.timer_win.winfo_height() + px(8) if self.timer_win else 0  # не закривати таймер
+        corner(win, up)
         return win
+
+    def _covered(self):
+        """Екран учня зараз повністю закритий блокуванням або екраном учителя."""
+        return bool(self.lock_win or (self.show_win and self.show_win.full))
+
+    def _teacher_window(self, full):
+        """Екран учителя: на весь екран (лише дивитися) або у вікні, яке можна рухати й згорнути."""
+        win = tk.Toplevel(self)
+        win.full = full
+        win.title(t("teacher_screen"))
+        win.configure(bg="#000000")
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        cv = tk.Canvas(win, bg="#000000", highlightthickness=0)
+        cv.pack(fill="both", expand=True)
+        area = lambda: (0, 0, cv.winfo_width(), cv.winfo_height())
+        if full:
+            win.overrideredirect(True)
+            win.protocol("WM_DELETE_WINDOW", lambda: None)
+            x, y, w, h = 0, 0, sw, sh
+            if sys.platform == "win32":
+                metric = ctypes.windll.user32.GetSystemMetrics
+                x, y, w, h = (metric(i) for i in (76, 77, 78, 79))
+            win.geometry(f"{w}x{h}+{x}+{y}")
+            area = lambda: (-x, -y, sw, sh)  # зображення — на головному моніторі
+
+            def hold():
+                if win.winfo_exists():
+                    if not self.lock_win:
+                        win.attributes("-topmost", True)
+                        win.lift()
+                        win.focus_force()
+                    win.after(250, hold)
+            hold()
+        else:
+            w = sw * 55 // 100
+            win.geometry(f"{w}x{w * 9 // 16}+{sw - w - px(16)}+{px(16)}")
+            win.minsize(px(320), px(180))
+            win.attributes("-topmost", True)
+            win.protocol("WM_DELETE_WINDOW", win.iconify)  # закрити не можна, лише згорнути
+            set_titlebar(win, True)
+        state = {"image": None, "cursor": None}
+
+        def draw():
+            left, top, w, h = area()
+            image = state["image"]
+            if image is None or w < 20 or h < 20:
+                return
+            win.photo = fit_photo(image, w, h)
+            iw, ih = win.photo.width(), win.photo.height()
+            left, top = left + (w - iw) // 2, top + (h - ih) // 2
+            cv.delete("all")
+            cv.create_image(left, top, image=win.photo, anchor="nw")
+            if state["cursor"]:
+                cx, cy, k = left + state["cursor"][0] * iw, top + state["cursor"][1] * ih, max(0.8, iw / 1400)
+                arrow = (0, 0, 0, 17, 4, 13.4, 6.8, 19.6, 9.4, 18.4, 6.7, 12.4, 12, 12.2)
+                cv.create_polygon([(cx if i % 2 == 0 else cy) + v * k for i, v in enumerate(arrow)],
+                                  fill="#ffffff", outline="#000000", width=max(1, k))
+
+        def follow():
+            if not win.winfo_exists():
+                return
+            # щойно відкрите вікно малює й той кадр, який уже показало попереднє
+            frame = self.agent.take_frame(first=state["image"] is None) if self.agent else None
+            if frame:
+                state["image"], state["cursor"] = frame
+                draw()
+            win.after(60, follow)
+        cv.bind("<Configure>", lambda e: draw())
+        follow()
+        return win
+
+    def _say_window(self, text):
+        """Повідомлення вчителя посеред екрана: лишається, доки учень не натисне «Зрозуміло»."""
+        if self.say_win:
+            self.say_win.destroy()
+        win = self.say_win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=C["accent"])
+        body = tk.Frame(win, bg=C["card"])
+        body.pack(padx=px(2), pady=px(2))
+        tk.Label(body, text=t("say_from"), bg=C["card"], fg=C["muted"], font=(FONT, 10)).pack(
+            anchor="w", padx=px(28), pady=(px(22), px(6)))
+        tk.Label(body, text=text, bg=C["card"], fg=C["text"], font=(FONT, 17, "bold"), justify="left",
+                 wraplength=min(px(560), win.winfo_screenwidth() * 7 // 10)).pack(anchor="w", padx=px(28))
+
+        def done():
+            win.destroy()
+            if self.say_win is win:
+                self.say_win = None
+        ttk.Button(body, text=t("say_ok"), style="Accent.TButton", command=done).pack(
+            anchor="e", padx=px(28), pady=(px(20), px(22)))
+        win.update_idletasks()
+        win.geometry(f"+{(win.winfo_screenwidth() - win.winfo_reqwidth()) // 2}"
+                     f"+{(win.winfo_screenheight() - win.winfo_reqheight()) * 2 // 5}")
+
+    def _timer_window(self, seconds):
+        """Таймер у нижньому правому кутку; його можна пересунути мишею."""
+        if self.timer_win:
+            self.timer_win.destroy()
+            self.timer_win = None
+        if seconds <= 0:
+            return
+        win = self.timer_win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        end = time.monotonic() + seconds
+        lbl = tk.Label(win, text=clock_text(seconds), bg="#1b1b1b", fg="#ffffff", font=(FONT, 20, "bold"),
+                       padx=px(18), pady=px(8))
+        lbl.pack()
+        make_draggable(win, lbl)
+        corner(win)
+
+        def close():
+            if win.winfo_exists():
+                win.destroy()
+            if self.timer_win is win:
+                self.timer_win = None
+
+        def tick():
+            if not win.winfo_exists():
+                return
+            if not self._covered():
+                win.attributes("-topmost", True)
+            left = end - time.monotonic()
+            if left > 0:
+                lbl.config(text=clock_text(left))
+                win.after(200, tick)
+                return
+            right = win.winfo_x() + win.winfo_width()
+            lbl.config(text=t("timer_over"), bg="#c42b1c")
+            win.update_idletasks()
+            win.geometry(f"+{right - win.winfo_reqwidth()}+{win.winfo_y()}")
+            win.after(TIMER_OVER_SHOW * 1000, close)
+        tick()
 
     def _lock_window(self, look=None):
         """Закриває всі монітори монстриком, написом або кольором. Ctrl+Alt+Del навмисно лишається доступним."""

@@ -25,9 +25,10 @@ key = c.teacher_key(folder)
 assert c.public_text(c.teacher_key(folder)) == c.public_text(key), "ключ зберігається"
 assert c.load_public("сміття") is None and c.load_public(None) is None and c.load_public("AAAA") is None
 
-seen, looks = [], []
+seen, looks, extra = [], [], []
 agent = c.Agent(c.load_public(c.public_text(key)),
-                lambda kind, on, look=None: (seen.append((kind, on)), look and looks.append(look)), PORT, "127.0.0.1")
+                lambda kind, on, look=None, **d: (seen.append((kind, on)), look and looks.append(look),
+                                                  d and extra.append((kind, d))), PORT, "127.0.0.1")
 agent.start()
 
 
@@ -71,6 +72,61 @@ assert [d["error"] for d in of("result")] == [None, None, "err_command", None]
 
 remote.set_view(None)
 wait(lambda: seen[-1] == ("watch", False))
+
+# повідомлення й таймер
+remote.do("say", text="  Здаємо   роботи \n\n" + "я" * 500)
+remote.do("say", text="   ")
+remote.do("timer", seconds=300)
+wait(lambda: len(of("result")) == 7)
+assert extra[0][0] == "say" and extra[0][1]["text"].startswith("Здаємо роботи\n") and len(extra[0][1]["text"]) == 300
+assert extra[1:] == [("timer", {"seconds": 300})], "порожнє повідомлення не показується"
+remote.do("timer", seconds=0)
+wait(lambda: seen[-1] == ("timer", False))
+
+# екран учителя: спершу весь, далі лише квадрати, що змінилися
+from PIL import ImageDraw
+desk = [Image.new("RGB", (2560, 1440), "#204060")]
+student_grab, c.grab_screen = c.grab_screen, lambda: desk[0]
+mouse = [[0.5, 0.5]]
+c.cursor_at = lambda: mouse[0]
+presenter = c.Presenter()
+presenter.start()
+wait(lambda: presenter.size)
+sizes, since = [], presenter.since
+presenter.since = lambda seq: (lambda r: (r[2] and sizes.append(len(r[2])), r)[1])(since(seq))
+remote.set_show((presenter, True))
+wait(lambda: ("show", True) in seen)
+assert extra[-1] == ("show", {"full": True})
+got = []
+
+
+def newest():
+    frame = agent.take_frame()
+    if frame:
+        got.append(frame)
+    return got
+
+
+wait(newest)
+assert got[-1][0].size == (1920, 1080) and got[-1][1] == [0.5, 0.5]
+assert all(abs(a - b) < 6 for a, b in zip(got[-1][0].getpixel((1900, 1070)), (0x20, 0x40, 0x60)))
+changed = desk[0].copy()
+ImageDraw.Draw(changed).rectangle((10, 10, 60, 60), fill="#ffffff")
+desk[0], n = changed, len(got)
+wait(lambda: len(newest()) > n)
+assert got[-1][0].getpixel((25, 25))[0] > 240 and len(sizes) == 2 and sizes[0] == 40 and sizes[1] == 1, sizes
+n, mouse[0] = len(got), [0.25, 0.75]
+wait(lambda: len(newest()) > n)
+assert got[-1][1] == [0.25, 0.75] and len(sizes) == 2, "рух миші не пересилає зображення"
+desk[0], n = Image.new("RGB", (1280, 1024), "#ffffff"), len(got)  # учитель змінив роздільність
+wait(lambda: len(newest()) > n)
+assert got[-1][0].size == (1280, 1024)
+remote.set_show((presenter, False))  # у вікні
+wait(lambda: extra[-1] == ("show", {"full": False}))
+remote.set_show(None)
+wait(lambda: seen[-1] == ("show", False))
+presenter.close()
+c.grab_screen = student_grab
 assert c.clean_look({"style": "x", "color": "red", "text": "a" * 200}) == \
     {"style": "monster", "color": c.LOOK_COLORS[0], "text": "a" * 80}
 remote.do("lock", on=True, look={"style": "text", "text": "  Стоп,   руки  вгору ", "color": "#a83232"})
@@ -82,9 +138,12 @@ assert looks[-1]["color"] == "#1e6b4a"
 
 # «Оновити»: нове з'єднання замість старого, блокування й вигляд зберігаються
 again = c.Remote("127.0.0.1", key, lambda kind, host, **d: None, PORT)
-again.locked, again.look = True, {"style": "text", "text": "Знову", "color": "#111111"}
+remote.look, remote.timer_end = {"style": "text", "text": "Знову", "color": "#111111"}, time.monotonic() + 60
+again.take_over(remote)
 again.start()
 wait(lambda: looks[-1]["text"] == "Знову")
+wait(lambda: extra[-1][0] == "timer" and 58 <= extra[-1][1]["seconds"] <= 60)  # таймер триває
+seen[:] = [("lock", True)]
 remote.close()
 time.sleep(2.5)  # LOCK_GRACE = 1: старе з'єднання зникло, а екран лишився заблокованим
 assert seen[-1] == ("lock", True)
@@ -146,4 +205,5 @@ for bad in ("file:///C:/Windows", "javascript:alert(1)", "https://a b", "", "ftp
         raise AssertionError(bad)
     except c.ControlError:
         pass
+
 print("OK")

@@ -37,6 +37,10 @@ MAX_FRAME = 16 * 1024 * 1024
 MAX_SESSIONS = 4
 WATCH_SECONDS = 6      # скільки після останнього знімка показувати позначку «вчитель бачить екран»
 LOCK_GRACE = 10        # через скільки секунд після втрати зв'язку екран розблокується сам
+SHOW_GRACE = 3         # так само для показу екрана вчителя
+SHOW_WIDTH, SHOW_TICK = 1920, 0.12  # найбільша ширина екрана вчителя і пауза між знімками
+BLOCK = 240            # екран учителя ділиться на квадрати: надсилаються лише ті, що змінилися
+MAX_TIMER = 5 * 3600
 NO_WINDOW = 0x08000000
 
 
@@ -319,6 +323,81 @@ def open_target(kind, value):
         raise ControlError("err_open")
 
 
+def clean_message(text):
+    """Повідомлення учням: до 6 рядків і 300 символів."""
+    lines = [" ".join(line.split()) for line in str(text or "").strip().splitlines()]
+    return "\n".join(lines[:6])[:300].strip()
+
+
+# ---------------------------------------------------------------- екран учителя
+
+def cursor_at():
+    """Вказівник миші на головному екрані: його немає на знімку, тому він передається окремо."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    point, user32 = wintypes.POINT(), ctypes.windll.user32
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    x, y = point.x / max(1, user32.GetSystemMetrics(0)), point.y / max(1, user32.GetSystemMetrics(1))
+    return [round(x, 4), round(y, 4)] if 0 <= x < 1 and 0 <= y < 1 else None
+
+
+class Presenter(threading.Thread):
+    """Знімає екран учителя один раз для всіх ПК і пам'ятає, коли змінився кожен квадрат."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.guard = threading.Lock()
+        self.stopped = threading.Event()
+        self.size, self.blocks, self.seq, self.cursor = None, {}, 0, None
+
+    def close(self):
+        self.stopped.set()
+
+    def run(self):
+        while not self.stopped.is_set():
+            start = time.monotonic()
+            try:
+                self._tick()
+            except Exception:  # вікно входу або запит прав адміністратора: лишається попередній кадр
+                pass
+            self.stopped.wait(max(0.03, SHOW_TICK - (time.monotonic() - start)))
+
+    def _tick(self):
+        from PIL import Image
+        cursor = cursor_at()
+        img = grab_screen().convert("RGB")
+        if img.width > SHOW_WIDTH:
+            img = img.resize((SHOW_WIDTH, max(1, round(img.height * SHOW_WIDTH / img.width))), Image.BILINEAR)
+        same_size = img.size == self.size
+        fresh = {}
+        for y in range(0, img.height, BLOCK):
+            for x in range(0, img.width, BLOCK):
+                part = img.crop((x, y, min(x + BLOCK, img.width), min(y + BLOCK, img.height)))
+                raw = part.tobytes()
+                old = self.blocks.get((x, y)) if same_size else None
+                if old and old[1] == raw:
+                    continue
+                out = io.BytesIO()
+                part.save(out, "JPEG", quality=75)
+                fresh[x, y] = (self.seq + 1, raw, out.getvalue())
+        with self.guard:
+            self.cursor = cursor
+            if fresh:
+                self.seq += 1
+                self.blocks = {**(self.blocks if same_size else {}), **fresh}
+                self.size = img.size
+
+    def since(self, seq):
+        """Усе, що змінилося після кадру seq → (кадр, розмір, [[x, y, байтів]…], дані, вказівник)."""
+        with self.guard:
+            changed = [(xy, b[2]) for xy, b in self.blocks.items() if b[0] > seq]
+            return (self.seq, self.size, [[x, y, len(data)] for (x, y), data in changed],
+                    b"".join(data for _, data in changed), self.cursor)
+
+
 def power(action):
     flag = {"shutdown": "/s", "restart": "/r"}.get(action)
     if not flag:
@@ -328,7 +407,10 @@ def power(action):
 
 
 class Agent:
-    """Приймає команди вчителя. ui(kind, **d): "watch" on=…, "lock" on=…, look=…, "update"."""
+    """Приймає команди вчителя.
+
+    ui(kind, **d): "watch" on=…, "lock" on=…, look=…, "show" on=…, full=…, "say" text=…, "timer" seconds=…, "update".
+    """
 
     def __init__(self, teacher_public, ui, port=PORT, bind=""):
         self.public, self.ui, self.port, self.bind = teacher_public, ui, port, bind
@@ -338,7 +420,10 @@ class Agent:
         self.locks = set()
         self.look = clean_look(None)
         self.last_shot = 0.0
-        self.shown = {"watch": False, "lock": False}
+        self.shows = {}        # з'єднання → чи на весь екран
+        self.frame = self.frame_cursor = None
+        self.frame_new = False
+        self.shown = {"watch": False, "lock": False, "show": False}
         self.tcp = self.udp = None
 
     def start(self):
@@ -409,9 +494,9 @@ class Agent:
                 channel.send({"name": socket.gethostname()})
                 conn.settimeout(30)
                 while not self.stop.is_set():
-                    request, _ = channel.recv()
+                    request, sent = channel.recv()
                     try:
-                        reply, data = self._run(request, sid)
+                        reply, data = self._run(request, sid, sent)
                     except ControlError as e:
                         reply, data = {"error": str(e)}, b""
                     except Exception:
@@ -424,12 +509,48 @@ class Agent:
                 self.sessions -= 1
             if sid in self.locks:
                 threading.Timer(LOCK_GRACE, self._unlock, (sid,)).start()
+            if sid in self.shows:
+                threading.Timer(SHOW_GRACE, self._unshow, (sid,)).start()
 
     def _unlock(self, sid):
         self.locks.discard(sid)
         self._refresh()
 
-    def _run(self, request, sid):
+    def _unshow(self, sid):
+        self.shows.pop(sid, None)
+        self._refresh()
+
+    def _show(self, request, data):
+        """Домальовує до екрана вчителя квадрати, що змінилися."""
+        from PIL import Image
+        w, h = (int(v) for v in request["size"])
+        if not (0 < w <= 3840 and 0 < h <= 2400):
+            raise ControlError("err_command")
+        parts, at = [], 0
+        for x, y, size in request.get("blocks", []):
+            part = Image.open(io.BytesIO(data[at:at + size]), formats=("JPEG",))
+            if part.width > BLOCK * 4 or part.height > BLOCK * 4:
+                raise ControlError("err_command")
+            parts.append((part.convert("RGB"), (int(x), int(y))))
+            at += size
+        cursor = request.get("cursor")
+        with self.guard:
+            if self.frame is None or self.frame.size != (w, h):
+                self.frame = Image.new("RGB", (w, h))
+            for part, place in parts:
+                self.frame.paste(part, place)
+            self.frame_cursor = [float(v) for v in cursor[:2]] if cursor else None
+            self.frame_new = True
+
+    def take_frame(self, first=False):
+        """Найновіший екран учителя → (зображення, вказівник) або None, якщо нічого не змінилося."""
+        with self.guard:
+            if self.frame is None or not (self.frame_new or first):
+                return None
+            self.frame_new = False
+            return self.frame.copy(), self.frame_cursor
+
+    def _run(self, request, sid, sent=b""):
         cmd = request.get("cmd")
         if cmd == "shot":
             width = max(120, min(int(request.get("width", 400)), 3840))
@@ -453,6 +574,23 @@ class Agent:
             (self.locks.add if request.get("on") else self.locks.discard)(sid)
             self._refresh()
             return {}, b""
+        if cmd == "show":
+            if request.get("on"):
+                self._show(request, sent)
+                self.shows[sid] = bool(request.get("full"))
+                self._refresh()
+            else:
+                self._unshow(sid)
+            return {}, b""
+        if cmd == "say":
+            text = clean_message(request.get("text"))
+            if text:
+                self.ui("say", on=True, text=text)
+            return {}, b""
+        if cmd == "timer":
+            seconds = max(0, min(int(request.get("seconds") or 0), MAX_TIMER))
+            self.ui("timer", on=seconds > 0, seconds=seconds)
+            return {}, b""
         if cmd == "update":
             self.ui("update", on=True)
             return {}, b""
@@ -467,13 +605,16 @@ class Agent:
 
     def _refresh(self):
         now = {"watch": bool(self.last_shot) and time.monotonic() - self.last_shot < WATCH_SECONDS,
-               "lock": dict(self.look) if self.locks else False}
+               "lock": dict(self.look) if self.locks else False,
+               "show": {"full": any(list(self.shows.values()))} if self.shows else False}
         with self.guard:
             changed = [k for k in now if now[k] != self.shown[k]]
             self.shown = now
         for k in changed:
             if k == "lock" and now[k]:
                 self.ui(k, on=True, look=now[k])
+            elif k == "show" and now[k]:
+                self.ui(k, on=True, full=now[k]["full"])
             else:
                 self.ui(k, on=bool(now[k]))
 
@@ -489,6 +630,8 @@ class Remote(threading.Thread):
         self.view = None       # (ширина, пауза між знімками) або None, якщо дивитися не треба
         self.locked = False    # після повторного з'єднання блокування відновлюється
         self.look = None       # вигляд екрана блокування
+        self.show = None       # (Presenter, чи на весь екран), поки цей ПК бачить екран учителя
+        self.timer_end = 0.0   # коли закінчиться таймер (time.monotonic)
         self.online = False
         self.jobs = queue.Queue()
         self.stopped = threading.Event()
@@ -505,8 +648,18 @@ class Remote(threading.Thread):
             self.locked = args["on"]
             if args.get("look"):
                 self.look = args["look"]
+        elif cmd == "timer":
+            self.timer_end = time.monotonic() + args["seconds"]
         self.jobs.put(dict(args, cmd=cmd))
         self.wake.set()
+
+    def set_show(self, show):
+        self.show = show
+        self.wake.set()
+
+    def take_over(self, old):
+        """Нове з'єднання замість старого: блокування, показ і таймер тривають."""
+        self.locked, self.look, self.show, self.timer_end = old.locked, old.look, old.show, old.timer_end
 
     def retry(self):
         """ПК щойно озвався — під'єднатися без паузи."""
@@ -550,19 +703,40 @@ class Remote(threading.Thread):
         if self.locked:
             channel.send(dict({"cmd": "lock", "on": True}, **({"look": self.look} if self.look else {})))
             channel.recv()
+        left = round(self.timer_end - time.monotonic())
+        if left > 0 and self.jobs.empty():  # ПК перезавантажили: таймер триває
+            channel.send({"cmd": "timer", "seconds": left})
+            channel.recv()
+        showing, seq, cursor = None, 0, None
         while not self.stopped.is_set():
             while not self.jobs.empty():
                 job = self.jobs.get_nowait()
                 channel.send(job)
                 reply, _ = channel.recv()
                 self.ui("result", self.host, job=job, error=reply.get("error"), reply=reply)
+            show = self.show
+            if show != showing:
+                if showing and not show:
+                    channel.send({"cmd": "show", "on": False})
+                    channel.recv()
+                showing, seq, cursor = show, 0, None
+            if show:
+                new, size, blocks, data, at = show[0].since(seq)
+                if size and (blocks or at != cursor):
+                    channel.send({"cmd": "show", "on": True, "full": show[1], "size": size, "blocks": blocks,
+                                  "cursor": at}, data)
+                    reply, _ = channel.recv()
+                    seq, cursor = new, at
+                    if reply.get("error"):
+                        self.show = showing = None
+                        self.ui("result", self.host, job={"cmd": "show"}, error=reply["error"], reply=reply)
             view = self.view
             if view != last_view:
                 have, last, last_view = "", 0.0, view
             pause = view[1] if view else 5
             left = last + pause - time.monotonic()
             if left > 0:
-                self.wake.wait(left)
+                self.wake.wait(min(left, 0.1) if show else left)
                 self.wake.clear()
                 continue
             if view:
