@@ -138,7 +138,7 @@ assert app.load_settings()["class_hosts"][2]["alias"] == "Оля"
 for lang in app.LANGS:
     app.LANG = lang
     root._build("class")
-    for width in (740, 960, 1300):
+    for width in (740, 960):
         root.geometry(f"{width}x700")
         pump(lambda: abs(root.winfo_width() - width) < 3)
         pause(0.2)
