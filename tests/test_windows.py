@@ -49,7 +49,7 @@ presenter.start()
 
 def pink():
     img = real_grab().convert("RGB")
-    points = [(img.width * x // 10, img.height * y // 10) for x in (3, 5, 9) for y in (3, 5)]
+    points = [(img.width * x // 10, img.height * y // 10) for x in (3, 5, 9) for y in (3, 4)]
     return [all(abs(a - b) < 12 for a, b in zip(img.getpixel(p), (255, 0, 170))) for p in points]
 
 
