@@ -27,6 +27,9 @@ def pump(check, seconds=10):
         if check():
             return
         time.sleep(0.01)
+    real_grab().save("screen.png")
+    print("show:", root.show_win and (root.show_win.full, root.show_win.geometry()), "agent:", root.agent,
+          "online:", remote.online, "size:", presenter.size, "shows:", root.agent and root.agent.shows, pink(), results)
     raise AssertionError("не дочекались")
 
 
