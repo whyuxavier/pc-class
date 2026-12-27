@@ -98,11 +98,14 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
 
       - name: Test the build for older Windows
+        timeout-minutes: 6
         shell: pwsh
         run: |
           Remove-Item "$env:APPDATA\PcTransfer" -Recurse -Force
           Remove-Item works, C:\Lesson -Recurse -Force
-          Start-Process kit\PC-Class-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LEGACY=1" -Wait
+          # Start-Process -Wait would also wait for the app that the installer starts
+          cmd /c 'start "" /wait kit\PC-Class-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LEGACY=1'
+          if ($LASTEXITCODE) { throw "installer failed: $LASTEXITCODE" }
           python tests/check_kit.py legacy
 
       - uses: actions/upload-artifact@v4
