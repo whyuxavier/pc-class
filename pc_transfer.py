@@ -25,6 +25,7 @@ import threading
 import time
 import webbrowser
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import tkinter as tk
@@ -42,7 +43,8 @@ try:
 except ImportError:  # без Pillow і cryptography працює лише передача файлів
     classroom = None
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
+LEGACY = sys.maxsize < 2 ** 32  # 32-бітна збірка для Windows 7, 8 і старих ПК
 NOTICE_SHOW = 5        # скільки секунд видно напис «Вчитель бачить екран»
 NOTICE_EVERY = 45 * 60  # як часто його повторювати
 TIMER_OVER_SHOW = 30   # скільки секунд видно «Час вийшов»
@@ -145,6 +147,32 @@ STRINGS = {
     "class_power": ("Живлення", "Power"),
     "class_restart": ("Перезавантажити", "Restart"),
     "class_shutdown": ("Вимкнути", "Shut down"),
+    "class_wake": ("Увімкнути ({n})", "Turn on ({n})"),
+    "class_close": ("Закрити всі програми", "Close all apps"),
+    "wake_sent": ("Сигнал увімкнення надіслано: {n}. Запуск може тривати кілька хвилин.",
+                  "Wake-up signal sent: {n}. Starting may take a few minutes."),
+    "wake_unknown": ("Ці ПК програма ще не запам'ятала: {names}. Увімкніть їх один раз вручну.",
+                     "The app does not know these PCs yet: {names}. Turn them on by hand once."),
+    "ask_close_apps": ("Закрити всі програми на вибраних ПК ({n})? Якщо робота не збережена, програма спитає учня.",
+                       "Close all apps on the selected PCs ({n})? An app with unsaved work will ask the student."),
+    "close_sent": ("Програми закриваються: {n} ПК.", "Closing apps: {n} PCs."),
+    "files_send": ("Розіслати файли…", "Send files…"),
+    "files_collect": ("Зібрати роботи…", "Collect work…"),
+    "collect_title": ("Зібрати роботи ({n})", "Collect work ({n})"),
+    "collect_from": ("Звідки на кожному ПК", "Where on each PC"),
+    "collect_today": ("Лише сьогоднішні файли", "Only today's files"),
+    "collect_to": ("Куди зберегти", "Save to"),
+    "collect_dir": ("Роботи учнів", "Student work"),
+    "collect_go": ("Зібрати", "Collect"),
+    "collect_now": ("Збираю роботи: {ok} з {n} ПК, {size}", "Collecting work: {ok} of {n} PCs, {size}"),
+    "collect_done": ("Зібрано файлів: {files}, з ПК: {n}.", "Files collected: {files}, from PCs: {n}."),
+    "collect_empty": ("Немає файлів: {names}.", "No files: {names}."),
+    "collect_bad": ("Не вдалося прочитати файлів: {n}.", "Files that could not be read: {n}."),
+    "err_no_folder": ("немає такої папки", "no such folder"),
+    "err_many_files": ("забагато файлів у папці", "too many files in the folder"),
+    "err_read": ("файл не читається", "cannot read the file"),
+    "kit_wake": ("Підготувати ПК до ввімкнення через мережу", "Prepare the PCs to be turned on over the network"),
+    "legacy": ("тестова збірка для старих Windows", "test build for older Windows"),
     "class_remove": ("Прибрати зі списку", "Remove from list"),
     "class_add_prompt": ("IP або діапазон, наприклад 192.168.1.21-30:", "IP or range, e.g. 192.168.1.21-30:"),
     "class_selected": ("Вибрано: {n}", "Selected: {n}"),
@@ -510,6 +538,30 @@ POLISH = {
     "class_power": "Zasilanie",
     "class_restart": "Uruchom ponownie",
     "class_shutdown": "Wyłącz",
+    "class_wake": "Włącz ({n})",
+    "class_close": "Zamknij wszystkie programy",
+    "wake_sent": "Wysłano sygnał włączenia: {n}. Uruchamianie może potrwać kilka minut.",
+    "wake_unknown": "Program jeszcze nie zna tych komputerów: {names}. Włącz je raz ręcznie.",
+    "ask_close_apps": "Zamknąć wszystkie programy na wybranych komputerach ({n})? "
+                      "Program z niezapisaną pracą zapyta ucznia.",
+    "close_sent": "Zamykanie programów, komputery: {n}.",
+    "files_send": "Roześlij pliki…",
+    "files_collect": "Zbierz prace…",
+    "collect_title": "Zbierz prace ({n})",
+    "collect_from": "Skąd na każdym komputerze",
+    "collect_today": "Tylko dzisiejsze pliki",
+    "collect_to": "Gdzie zapisać",
+    "collect_dir": "Prace uczniów",
+    "collect_go": "Zbierz",
+    "collect_now": "Zbieranie prac: {ok} z {n}, {size}",
+    "collect_done": "Zebrane pliki: {files}, komputery: {n}.",
+    "collect_empty": "Brak plików: {names}.",
+    "collect_bad": "Nieodczytane pliki: {n}.",
+    "err_no_folder": "nie ma takiego folderu",
+    "err_many_files": "za dużo plików w folderze",
+    "err_read": "nie można odczytać pliku",
+    "kit_wake": "Przygotuj komputery do włączania przez sieć",
+    "legacy": "wersja testowa dla starszych Windows",
     "class_remove": "Usuń z listy",
     "class_add_prompt": "IP lub zakres, np. 192.168.1.21-30:",
     "class_selected": "Wybrano: {n}",
@@ -1032,6 +1084,54 @@ def resolve_place(place):
     raise TransferError(t("err_place"))
 
 
+def collect_works(host, key, place, today, folder, progress, cancel, port=None):
+    """Забирає файли з одного ПК окремим з'єднанням, тож екран і блокування працюють далі.
+    → (скільки збережено, скільки не прочиталося)."""
+    with socket.create_connection((host, port or classroom.PORT), timeout=6) as sock:
+        sock.settimeout(60)
+        channel = classroom.open_as_teacher(sock, key)
+        channel.recv()
+
+        def ask(**request):
+            channel.send(dict(request, place=place))
+            reply, data = channel.recv()
+            if reply.get("error"):
+                raise classroom.ControlError(reply["error"])
+            return reply, data
+        try:
+            files = ask(cmd="list", today=today)[0]["files"]
+        except classroom.ControlError as e:
+            raise classroom.ControlError("err_old" if str(e) == "err_command" else str(e))
+        saved = bad = 0
+        for rel, size, mtime in files:
+            target = safe_join(folder, rel)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target = unique_path(target)
+            tmp = target.with_name(target.name + ".part")
+            at, whole = 0, False
+            try:
+                with open(tmp, "wb") as f:
+                    while True:
+                        if cancel.is_set():
+                            raise Cancelled
+                        data = ask(cmd="read", path=rel, at=at)[1]
+                        f.write(data)
+                        at += len(data)
+                        progress(len(data))
+                        if len(data) < classroom.COLLECT_CHUNK:
+                            break
+                os.replace(tmp, target)
+                whole = True
+                os.utime(target, (time.time(), float(mtime)))
+            except classroom.ControlError:
+                bad += 1
+            finally:
+                if not whole and tmp.exists():
+                    tmp.unlink()
+            saved += whole
+        return saved, bad
+
+
 def _receive_stream(conn, total, emit, cancel, target_for):
     """Приймає файли. target_for(header) → (шлях, пропустити_як_дубль).
     → (count, bad, dup, saved[(rel, шлях, mtime)], Progress)"""
@@ -1464,13 +1564,22 @@ set "APP=%LOCALAPPDATA%\Programs\PcTransfer\pc-transfer.exe"
 set "RULE=PcTransfer %USERNAME%"
 echo Installing PC Class...
 taskkill /f /im pc-transfer.exe >nul 2>&1
+rem wake.ps1 is there only if the teacher chose "turn on over the network"; it needs to run once
+set "WAKE="
+if not exist "%~dp0wake.ps1" goto firewall
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled 2>nul | find "0x0" >nul
+if errorlevel 1 set "WAKE=%~dp0wake.ps1"
+:firewall
 netsh advfirewall firewall show rule name="%RULE%" >nul 2>&1
 if errorlevel 1 goto rule
 rem An earlier "Cancel" in the Windows firewall window leaves a rule that blocks the app
 powershell -NoProfile -Command "if (Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter | Where-Object Program -eq $env:APP) { exit 1 }" >nul 2>&1
-if not errorlevel 1 goto install
+if errorlevel 1 goto rule
+if not defined WAKE goto install
+powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File \"' + $env:WAKE + '\"')" >nul 2>&1
+goto install
 :rule
-powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('/c netsh advfirewall firewall delete rule name=all program=\"' + $env:APP + '\" & netsh advfirewall firewall add rule name=\"' + $env:RULE + '\" dir=in action=allow program=\"' + $env:APP + '\" profile=any')" >nul 2>&1
+powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('/c netsh advfirewall firewall delete rule name=all program=\"' + $env:APP + '\" & netsh advfirewall firewall add rule name=\"' + $env:RULE + '\" dir=in action=allow program=\"' + $env:APP + '\" profile=any' + $(if ($env:WAKE) { ' & powershell -NoProfile -ExecutionPolicy Bypass -File \"' + $env:WAKE + '\"' }))" >nul 2>&1
 :install
 start "" /wait "%SETUP%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 if errorlevel 1 goto failed
@@ -1488,16 +1597,43 @@ exit /b 1
 """
 
 
+# Після звичайного вимкнення Windows зі швидким запуском мережева карта сигналу не чекає,
+# тому швидкий запуск вимикається, а «пробудження магічним пакетом» — вмикається.
+WAKE_PS1 = r"""$ErrorActionPreference = 'SilentlyContinue'
+# PC Class: lets this PC be turned on over the network (Wake-on-LAN). Takes effect after a restart.
+$power = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+New-ItemProperty -Path $power -Name HiberbootEnabled -Value 0 -PropertyType DWord -Force | Out-Null
+$cards = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+foreach ($card in Get-ChildItem $cards) {
+    $values = Get-ItemProperty $card.PSPath
+    foreach ($name in '*WakeOnMagicPacket', 'S5WakeOnLan', 'EnablePME') {
+        if ($values.PSObject.Properties[$name]) {
+            [Microsoft.Win32.Registry]::SetValue($card.Name, $name, '1', 'String')
+        }
+    }
+}
+if (Get-Command Set-NetAdapterPowerManagement) {
+    Get-NetAdapter -Physical | Set-NetAdapterPowerManagement -WakeOnMagicPacket Enabled -NoRestart
+}
+exit 0
+"""
+
+
 def make_template(code, place, autostart, locked, teacher_pub=""):
     return {"app": "pc-transfer", "template": 1, "group_code": code, "recv_place": place,
             "autostart": bool(autostart), "locked": bool(locked), "lang": LANG, "teacher_pub": teacher_pub}
 
 
-def write_kit(folder, template):
+def write_kit(folder, template, wake=False):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / KIT_TEMPLATE).write_text(json.dumps(template, ensure_ascii=False, indent=2), encoding="utf-8")
     (folder / "install.bat").write_bytes(INSTALL_BAT.replace("\n", "\r\n").encode("ascii"))
+    script = folder / "wake.ps1"
+    if wake:
+        script.write_bytes(WAKE_PS1.replace("\n", "\r\n").encode("ascii"))
+    elif script.exists():
+        script.unlink()
 
 
 def fetch_kit_setup(folder, progress):
@@ -2061,6 +2197,7 @@ class ScreenTile(tk.Frame):
         super().__init__(parent, bg=C["card"], highlightthickness=2, highlightbackground=C["border"], cursor="hand2")
         self.host, self.name, self.alias, self.on_select, self.on_drag = host, name, alias, on_select, on_drag
         self.selected = self.online = self.locked = self.showing = self.target = False
+        self.mac = ""  # для ввімкнення через мережу
         self.photo, self.size, self.note = None, (0, 0), "row_connecting"
         self.press, self.dragging = None, False
         self.cv = tk.Canvas(self, bg=C["trough"], highlightthickness=0, bd=0)
@@ -2251,6 +2388,7 @@ class App(tk.Tk):
         self.presenter = self.show_bar = self.drag_win = None          # учитель: показ екрана, перетягування
         self.timer_end, self.timer_hosts, self.timer_job = 0.0, [], None  # учитель: таймер
         self.show_win = self.say_win = self.timer_win = None            # учень
+        self.collecting, self.collect_cancel = False, threading.Event()
         self.tray, self.quitting = None, False
         self._build(start)
         self._start_agent()
@@ -2720,13 +2858,14 @@ class App(tk.Tk):
         try:
             if not self._unlock():
                 return
-            if self.sending or self.group_sending or (self.server and self.server.busy):
+            if self.sending or self.group_sending or self.collecting or (self.server and self.server.busy):
                 if not messagebox.askyesno(t("app_name"), t("ask_close")):
                     return
         finally:
             self.quitting = False
         self.send_cancel.set()
         self.group_cancel.set()
+        self.collect_cancel.set()
         self._stop_server()
         if self.presenter:
             self.presenter.close()
@@ -3123,11 +3262,15 @@ class App(tk.Tk):
                 ttk.Radiobutton(modes, text=text, value=value, variable=control_var,
                                 style="Card.TRadiobutton").pack(side="left", padx=(0, 14))
 
-        auto_var, lock_var = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
+        auto_var, lock_var, wake_var = (tk.BooleanVar(value=True) for _ in range(3))
         ttk.Checkbutton(body, text=t("autostart"), variable=auto_var,
                         style="Card.TCheckbutton").pack(anchor="w", pady=(16, 0))
         ttk.Checkbutton(body, text=t("lock"), variable=lock_var,
                         style="Card.TCheckbutton").pack(anchor="w", pady=(6, 0))
+        if classroom:
+            wake_box = ttk.Checkbutton(body, text=t("kit_wake"), variable=wake_var, style="Card.TCheckbutton")
+            wake_box.pack(anchor="w", pady=(6, 0))
+            control_var.trace_add("write", lambda *_: wake_box.state(["!disabled" if control_var.get() else "disabled"]))
 
         bottom = tk.Frame(body, bg=C["card"])
         bottom.pack(fill="x", pady=(20, 0))
@@ -3155,7 +3298,8 @@ class App(tk.Tk):
             try:
                 public = classroom.public_text(self._teacher_key()) if control_var.get() else ""
                 write_kit(folder, make_template(code, place, auto_var.get(), lock_var.get(),
-                                                public if control_var.get() else ""))
+                                                public if control_var.get() else ""),
+                          wake=control_var.get() and wake_var.get())
             except (OSError, ValueError) as e:
                 self._kit_status(t("kit_failed", err=short_err(e)), C["err"])
                 return
@@ -3193,7 +3337,7 @@ class App(tk.Tk):
         names = tk.Frame(head, bg=C["card"])
         names.pack(side="left", padx=(px(16), 0))
         ttk.Label(names, text=t("app_name"), style="H.TLabel").pack(anchor="w")
-        ttk.Label(names, text=t("version", v=APP_VERSION), style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(names, text=t("version", v=APP_VERSION) + (f" ({t('legacy')})" if LEGACY else ""), style="Muted.TLabel").pack(anchor="w")
         ttk.Label(body, text=t("about_desc"), style="Card.TLabel", wraplength=px(420),
                   justify="left").pack(anchor="w", pady=(px(16), 0))
 
@@ -3400,7 +3544,7 @@ class App(tk.Tk):
         self.c_timer_lbl = tk.Label(self.c_timer, bg=C["bg"], fg=C["accent"], font=(FONT, 10, "bold"))
         self.c_timer_lbl.pack(side="left", padx=(px(12), px(6)))
         IconButton(self.c_timer, "close", self._timer_stop, tip=t("timer_stop"), size=22).pack(side="left")
-        self.c_status = ttk.Label(foot, text="", style="Status.TLabel")
+        self.c_status = ttk.Label(foot, text="", style="Status.TLabel", wraplength=px(720), justify="left")
         self.c_status.pack(side="left")
         if self.timer_job:
             self.c_timer.pack(side="right")
@@ -3424,7 +3568,7 @@ class App(tk.Tk):
                    command=lambda: self._settings_dialog("kit")).pack(pady=(px(14), 0))
         for h in self.settings.get("class_hosts", []):
             if isinstance(h, dict) and h.get("host"):
-                self._class_tile(h["host"], h.get("name", ""), h.get("alias", ""))
+                self._class_tile(h["host"], h.get("name", ""), h.get("alias", ""), h.get("mac", ""))
         self._class_update()
         return f
 
@@ -3450,12 +3594,13 @@ class App(tk.Tk):
                 break
             b.config(text="")
 
-    def _class_tile(self, host, name="", alias=""):
+    def _class_tile(self, host, name="", alias="", mac=""):
         if host in self.tiles:
             return
         alias = alias or self.settings.get("class_names", {}).get(name, "")
         tile = self.tiles[host] = ScreenTile(self.c_grid, host, name, alias, self._class_update, self._class_full,
                                              self._class_menu, self._class_drag)
+        tile.mac = mac
         remote = self.remotes.get(host)
         if remote:
             tile.locked, tile.showing = remote.locked, bool(remote.show)
@@ -3492,7 +3637,7 @@ class App(tk.Tk):
         remote.start()
 
     def _class_save(self):
-        self.settings["class_hosts"] = [{"host": h, "name": tile.name, "alias": tile.alias}
+        self.settings["class_hosts"] = [{"host": h, "name": tile.name, "alias": tile.alias, "mac": tile.mac}
                                         for h, tile in self.tiles.items()]
         save_settings(self.settings)
 
@@ -3647,7 +3792,7 @@ class App(tk.Tk):
                 fresh = next(h for h, name in new.items() if name == tile.name)
                 order, old = list(self.tiles), self.remotes.get(host)
                 self._class_forget(host)
-                self._class_tile(fresh, new.pop(fresh), tile.alias)
+                self._class_tile(fresh, new.pop(fresh), tile.alias, tile.mac)
                 order[order.index(host)] = fresh  # місце й назва лишаються
                 self.tiles = {h: self.tiles[h] for h in order}
                 self._class_connect(fresh)
@@ -3724,6 +3869,7 @@ class App(tk.Tk):
         chosen = self._class_chosen()
         for b in self.c_buttons.values():
             b.state(["!disabled" if chosen else "disabled"])
+        self.c_buttons["power"].state(["!disabled" if self.tiles else "disabled"])  # увімкнути можна й без вибору
         unlock = bool(chosen) and all(self.tiles[h].locked for h in chosen)
         self._class_label(self.c_buttons["lock"], t("class_unlock" if unlock else "class_lock"),
                           "unlock" if unlock else "lock")
@@ -3802,7 +3948,132 @@ class App(tk.Tk):
         self._class_do("lock", on=on, **({"look": self._lock_look()} if on else {}))
         self._class_update()
 
+    def _class_popup(self, button, items):
+        """Меню під кнопкою. items: (текст, дія, чи доступна) або None — лінія."""
+        menu = tk.Menu(self, tearoff=False, bg=C["card"], fg=C["text"], activebackground=C["soft"],
+                       activeforeground=C["text"], font=(FONT, 10), bd=0)
+        for item in items:
+            if item:
+                menu.add_command(label=item[0], command=item[1], state="normal" if item[2] else "disabled")
+            else:
+                menu.add_separator()
+        b = self.c_buttons[button]
+        menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+
     def _class_files(self):
+        self._class_popup("files", [(t("files_send"), self._class_send, True),
+                                    (t("files_collect"), self._class_collect, self._class_online())])
+
+    def _class_collect(self):
+        """Забирає роботи учнів: для кожного ПК своя папка."""
+        hosts = self._class_online()
+        if not hosts or self.collecting:
+            return
+        win, body = self._dialog(t("collect_title", n=len(hosts)))
+        old = self.settings.get("collect") or {}
+        ttk.Label(body, text=t("collect_from"), style="Bold.TLabel").pack(anchor="w", pady=(0, px(6)))
+        row = tk.Frame(body, bg=C["card"])
+        row.pack(fill="x")
+        place_var = tk.StringVar(value=old.get("key", "Desktop"))
+        path_var = tk.StringVar(value=old.get("path") or t("default_lesson_path"))
+        for text, value in ((t("std_Desktop"), "Desktop"), (t("std_Documents"), "Documents"),
+                            (t("other_folder"), "path")):
+            ttk.Radiobutton(row, text=text, value=value, variable=place_var,
+                            style="Card.TRadiobutton").pack(side="left", padx=(0, px(14)))
+        entry = ttk.Entry(row, textvariable=path_var, width=18, font=(FONT, 10))
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<FocusIn>", lambda e: place_var.set("path"))
+        today_var = tk.BooleanVar(value=old.get("today", True))
+        ttk.Checkbutton(body, text=t("collect_today"), variable=today_var,
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(px(12), 0))
+        ttk.Label(body, text=t("collect_to"), style="Bold.TLabel").pack(anchor="w", pady=(px(16), px(6)))
+        dest_row = tk.Frame(body, bg=C["card"])
+        dest_row.pack(fill="x")
+        dest_var = tk.StringVar(value=old.get("dest") or str(known_folder("Documents") / t("collect_dir")))
+        ttk.Label(dest_row, textvariable=dest_var, style="Card.TLabel", wraplength=px(380),
+                  justify="left").pack(side="left", fill="x", expand=True)
+
+        def pick():
+            path = filedialog.askdirectory(title=t("collect_to"), parent=win)
+            if path:
+                dest_var.set(os.path.normpath(path))
+        IconButton(dest_row, "folder", pick, tip=t("tip_change_folder")).pack(side="right")
+
+        def go(*_):
+            place, path = {"kind": "std", "key": place_var.get()}, path_var.get().strip()
+            if place_var.get() == "path":
+                if not re.match(r"^([A-Za-z]:[\\/]|%\w+%)", path):
+                    messagebox.showwarning(t("app_name"), t("warn_path"), parent=win)
+                    return
+                place = {"kind": "path", "path": path}
+            self.settings["collect"] = {"key": place_var.get(), "path": path, "today": today_var.get(),
+                                        "dest": dest_var.get()}
+            save_settings(self.settings)
+            win.destroy()
+            self._collect_start(hosts, place, today_var.get(), dest_var.get())
+        ttk.Button(body, text=t("collect_go"), style="Accent.TButton", command=go).pack(anchor="e", pady=(px(18), 0))
+        win.grab_set()
+        win.focus_set()
+
+    def _collect_start(self, hosts, place, today, dest):
+        try:
+            key = self._teacher_key()
+            base = unique_path(Path(dest) / time.strftime("%Y-%m-%d %H-%M"))
+            base.mkdir(parents=True)
+        except (OSError, ValueError) as e:
+            self.c_status.config(text=t("error", err=short_err(e)), foreground=C["err"])
+            return
+        self.collecting = True
+        self.collect_cancel = threading.Event()
+        names, taken = {}, set()
+        for h in hosts:  # однакові назви не змішують роботи двох ПК
+            name = clean_name(self.tiles[h].title)
+            names[h] = name if name.casefold() not in taken else f"{name} ({h})"
+            taken.add(name.casefold())
+        got, results, guard, last = [0], {}, threading.Lock(), [0.0]
+
+        def tell(size=0):
+            with guard:
+                got[0] += size
+                if size and time.monotonic() - last[0] < 0.2:
+                    return
+                last[0] = time.monotonic()
+                self.q.put(("class", "collect", {"ok": len(results), "n": len(hosts), "size": got[0]}))
+
+        def one(host):
+            try:
+                result = collect_works(host, key, place, today, base / names[host], tell, self.collect_cancel)
+            except classroom.ControlError as e:
+                result = str(e)
+            except Exception:
+                result = "row_offline"
+            results[host] = result
+            tell()
+
+        def work():
+            tell()
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(one, hosts))
+            if not any(base.iterdir()):
+                base.rmdir()
+            self.q.put(("class", "collected", {"results": results, "names": names, "folder": str(base)}))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _collected(self, d):
+        self.collecting = False
+        good = {h: r for h, r in d["results"].items() if isinstance(r, tuple)}
+        saved, bad = sum(r[0] for r in good.values()), sum(r[1] for r in good.values())
+        empty = [d["names"][h] for h, r in good.items() if r == (0, 0)]
+        failed = [f"{d['names'][h]}: {t(r)}" for h, r in d["results"].items() if h not in good]
+        parts = [t("collect_done", files=saved, n=sum(r[0] > 0 for r in good.values()))]
+        parts += [t("collect_empty", names=", ".join(empty))] if empty else []
+        parts += [t("collect_bad", n=bad)] if bad else []
+        parts += ["; ".join(failed)] if failed else []
+        self.c_status.config(text=" ".join(parts), foreground=C["err"] if bad or failed else C["ok"])
+        if saved:
+            open_folder(d["folder"])
+
+    def _class_send(self):
         """Відкриває «Розіслати групі» з уже позначеними ПК."""
         chosen = self._class_chosen()
         for h in chosen:
@@ -3812,14 +4083,37 @@ class App(tk.Tk):
         self._go("group")
 
     def _class_power(self):
-        menu = tk.Menu(self, tearoff=False, bg=C["card"], fg=C["text"], activebackground=C["soft"],
-                       activeforeground=C["text"], font=(FONT, 10), bd=0)
-        for action in ("restart", "shutdown"):
-            menu.add_command(label=t("class_" + action), command=lambda a=action: self._class_power_do(a))
-        menu.add_separator()
-        menu.add_command(label=t("class_update"), command=self._class_update_app)
-        b = self.c_buttons["power"]
-        menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+        online, off = self._class_online(), self._class_asleep()
+        self._class_popup("power", [
+            (t("class_wake", n=len(off)), self._class_wake, off),
+            (t("class_restart"), lambda: self._class_power_do("restart"), online),
+            (t("class_shutdown"), lambda: self._class_power_do("shutdown"), online), None,
+            (t("class_close"), self._class_close_apps, online),
+            (t("class_update"), self._class_update_app, online)])
+
+    def _class_asleep(self):
+        """Кого вмикати: вибрані ПК, яких немає на зв'язку, а якщо таких не вибрано — усі такі."""
+        off = [h for h, tile in self.tiles.items() if not tile.online]
+        return [h for h in off if self.tiles[h].selected] or off
+
+    def _class_wake(self):
+        off = self._class_asleep()
+        macs = [self.tiles[h].mac for h in off if self.tiles[h].mac]
+        unknown = [self.tiles[h].title for h in off if not self.tiles[h].mac]
+        if macs:
+            threading.Thread(target=classroom.send_wake, args=(macs, local_ips(), off), daemon=True).start()
+            # ноутбук у Wi-Fi: той самий сигнал надсилають і ввімкнені ПК кабінету
+            for remote in [r for h, r in self.remotes.items() if r.online and h in self.tiles][:2]:
+                remote.do("wake", macs=macs)
+        text = " ".join(([t("wake_sent", n=len(macs))] if macs else []) +
+                        ([t("wake_unknown", names=", ".join(unknown))] if unknown else []))
+        self.c_status.config(text=text, foreground=C["err"] if unknown else C["muted"])
+
+    def _class_close_apps(self):
+        n = len(self._class_online())
+        if n and messagebox.askyesno(t("app_name"), t("ask_close_apps", n=n), parent=self):
+            self._class_do("close")
+            self.c_status.config(text=t("close_sent", n=n), foreground=C["muted"])
 
     def _class_power_do(self, action):
         n = len([h for h in self._class_chosen() if self.tiles[h].online])
@@ -4098,11 +4392,21 @@ class App(tk.Tk):
     def _class_event(self, kind, d):
         if kind == "found":
             return self._class_found(d["found"], d["manual"])
+        if kind == "collect":
+            if self.collecting:
+                self.c_status.config(text=t("collect_now", ok=d["ok"], n=d["n"], size=human_size(d["size"])),
+                                     foreground=C["muted"])
+            return
+        if kind == "collected":
+            return self._collected(d)
         host = d["host"]
         tile = self.tiles.get(host)
         if tile is None:
             return
         if kind == "state":
+            if d["online"] and d.get("name") not in ("", tile.name):  # за цією адресою вже інший ПК
+                tile.mac = ""
+            tile.mac = d.get("mac") or tile.mac
             self._class_named(tile, d.get("name", ""))
             tile.set_state(d["online"], "" if d["online"] else d.get("error", "row_offline"))
             if d["online"]:
@@ -4128,9 +4432,9 @@ class App(tk.Tk):
                 if dlg and dlg["win"].winfo_exists() and dlg["host"] == host:
                     dlg["apps"] = [str(a) for a in (d.get("reply") or {}).get("apps", [])]
                     dlg["fill"]()
-            elif d.get("error"):
+            elif d.get("error") and job["cmd"] != "wake":  # пакет надсилає й сам учитель
                 error = d["error"]
-                if job["cmd"] in ("show", "say", "timer") and error == "err_command":
+                if job["cmd"] in ("show", "say", "timer", "close") and error == "err_command":
                     error = "err_old"  # на учнівському ПК стара версія
                 if job["cmd"] == "show":
                     tile.showing = False
@@ -4149,7 +4453,7 @@ class App(tk.Tk):
         public = classroom.load_public(self.settings.get("teacher_pub")) if classroom else None
         if not (public and self.settings.get("control")):
             return
-        agent = classroom.Agent(public, lambda kind, **d: self.q.put(("agent", kind, d)))
+        agent = classroom.Agent(public, lambda kind, **d: self.q.put(("agent", kind, d)), place=resolve_place)
         try:
             agent.start()
             self.agent = agent

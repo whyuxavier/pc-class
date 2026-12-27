@@ -16,6 +16,7 @@ import os
 import queue
 import re
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -406,14 +407,213 @@ def power(action):
     subprocess.Popen([str(exe), flag, "/t", "3"], creationflags=NO_WINDOW if sys.platform == "win32" else 0)
 
 
+# ---------------------------------------------------------------- увімкнення через мережу (Wake-on-LAN)
+
+MAC = re.compile(r"[0-9a-f]{2}(?:-[0-9a-f]{2}){5}")
+
+
+def _console(*args):
+    """Вивід системної команди. Літери можуть зіпсуватися, адреси — ні."""
+    exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / args[0]
+    return subprocess.run([str(exe), *args[1:]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.DEVNULL, timeout=10, creationflags=NO_WINDOW).stdout.decode("ascii", "replace")
+
+
+def mac_in_ipconfig(text, ip):
+    """Адреса мережевої карти, яка має цей IP. Мова Windows не важлива."""
+    mac = ""
+    for line in text.splitlines():
+        if line[:1].strip():  # назва наступної карти
+            mac = ""
+        value = line.split(": ", 1)[-1].strip().lower()
+        if MAC.fullmatch(value):
+            mac = value
+        elif re.match(re.escape(ip) + r"(?![\d.])", value):
+            return mac
+    return ""
+
+
+_macs = {}
+
+
+def own_mac(ip):
+    """MAC-адреса цього ПК у мережі, з якої під'єднався вчитель."""
+    if sys.platform != "win32" or ip.startswith("127."):
+        return ""
+    if not _macs.get(ip):
+        try:
+            _macs[ip] = mac_in_ipconfig(_console("ipconfig.exe", "/all"), ip)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    return _macs[ip]
+
+
+def neighbour_mac(ip):
+    """MAC-адреса ввімкненого ПК у тій самій мережі: для ПК зі старою версією програми."""
+    if sys.platform != "win32" or ip.startswith("127."):
+        return ""
+    try:
+        text = _console("arp.exe", "-a", ip)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in text.splitlines():
+        parts = line.lower().split()
+        if len(parts) > 1 and parts[0] == ip and MAC.fullmatch(parts[1]):
+            return parts[1]
+    return ""
+
+
+def clean_macs(macs):
+    macs = [str(m).lower() for m in macs] if isinstance(macs, list) else []
+    return [m for m in macs if MAC.fullmatch(m) and m not in ("00-00-00-00-00-00", "ff-ff-ff-ff-ff-ff")][:300]
+
+
+def own_ips():
+    try:
+        return [ip for ip in socket.gethostbyname_ex(socket.gethostname())[2] if not ip.startswith("127.")]
+    except OSError:
+        return []
+
+
+def magic_packet(mac):
+    return b"\xff" * 6 + bytes.fromhex(mac.replace("-", "")) * 16
+
+
+def send_wake(macs, ips=(), hosts=(), port=9):
+    """Просить мережеві карти ввімкнути свої ПК. Через усі мережі цього ПК, тричі: пакет може загубитися."""
+    nets = {h.rsplit(".", 1)[0] + ".255" for h in (*ips, *hosts) if re.fullmatch(r"\d+(\.\d+){3}", h)}
+    socks = []
+    for ip in ips or [""]:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            s.bind((ip, 0))
+            socks.append(s)
+        except OSError:
+            s.close()
+    for n in range(3):
+        for s in socks:
+            for mac in clean_macs(list(macs)):
+                for target in ("255.255.255.255", *sorted(nets)):
+                    try:
+                        s.sendto(magic_packet(mac), (target, port))
+                    except OSError:
+                        pass
+        if n < 2:
+            time.sleep(0.3)
+    for s in socks:
+        s.close()
+
+
+# ---------------------------------------------------------------- закрити програми
+
+SHELL_WINDOWS = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"}
+
+
+def close_apps():
+    """Просить усі відкриті програми закритися, як хрестиком: про незбережене кожна спитає сама. → кількість."""
+    if sys.platform != "win32":
+        raise ControlError("err_command")
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")  # окремий екземпляр: типи аргументів не заважають решті коду
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    found = []
+
+    def cloaked(hwnd):
+        value = wintypes.DWORD()
+        try:
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, ctypes.byref(value), 4)
+        except (OSError, AttributeError):
+            return False
+        return bool(value.value)
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        pid, cls = wintypes.DWORD(), ctypes.create_unicode_buffer(256)
+        user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        user32.GetClassNameW(wintypes.HWND(hwnd), cls, 256)
+        if (user32.IsWindowVisible(wintypes.HWND(hwnd)) and user32.GetWindowTextLengthW(wintypes.HWND(hwnd))
+                and pid.value != os.getpid() and cls.value not in SHELL_WINDOWS
+                and not user32.GetWindow(hwnd, 4)               # GW_OWNER: діалоги закриє їхня програма
+                and not user32.GetWindowLongW(hwnd, -20) & 0x80  # WS_EX_TOOLWINDOW
+                and not cloaked(hwnd)):
+            found.append(hwnd)
+        return True
+    user32.EnumWindows(each, 0)
+    for hwnd in found:
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+    return len(found)
+
+
+# ---------------------------------------------------------------- роботи учнів
+
+COLLECT_CHUNK = 1024 * 1024
+COLLECT_FILES = 5000
+COLLECT_SKIP = {"desktop.ini", "thumbs.db"}
+
+
+def _is_link(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == 0xA0000003  # MOUNT_POINT
+
+
+def list_works(root, today):
+    """Файли з папки: [[відносний шлях, розмір, час зміни]…]. today — лише змінені сьогодні за годинником цього ПК."""
+    root = Path(root)
+    if not root.is_dir():
+        raise ControlError("err_no_folder")
+    now = time.localtime()
+    since = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1)) if today else None
+    files = []
+    for folder, dirs, names in os.walk(str(root), onerror=lambda e: None):
+        dirs[:] = [d for d in dirs if not _is_link(os.path.join(folder, d))]
+        for name in names:
+            low, full = name.lower(), os.path.join(folder, name)
+            if low in COLLECT_SKIP or low.startswith("~$") or low.endswith((".lnk", ".url")) or _is_link(full):
+                continue
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            # час створення: щойно скопійований файл має стару дату зміни
+            if since is not None and max(st.st_mtime, st.st_ctime) < since:
+                continue
+            files.append([os.path.relpath(full, str(root)).replace(os.sep, "/"), st.st_size, st.st_mtime])
+            if len(files) > COLLECT_FILES:
+                raise ControlError("err_many_files")
+    return files
+
+
+def read_work(root, rel, at):
+    """Частина файлу. Шлях не може вийти за межі папки."""
+    base = Path(root).resolve()
+    path = (base / str(rel)).resolve()
+    if base not in path.parents or not path.is_file() or at < 0:
+        raise ControlError("err_command")
+    try:
+        with open(path, "rb") as f:
+            f.seek(at)
+            return f.read(COLLECT_CHUNK)
+    except OSError:
+        raise ControlError("err_read")
+
+
 class Agent:
     """Приймає команди вчителя.
 
     ui(kind, **d): "watch" on=…, "lock" on=…, look=…, "show" on=…, full=…, "say" text=…, "timer" seconds=…, "update".
     """
 
-    def __init__(self, teacher_public, ui, port=PORT, bind=""):
+    def __init__(self, teacher_public, ui, port=PORT, bind="", place=None):
         self.public, self.ui, self.port, self.bind = teacher_public, ui, port, bind
+        self.place = place     # місце з команди вчителя → папка на цьому ПК
         self.stop = threading.Event()
         self.guard = threading.Lock()
         self.sessions = 0
@@ -491,7 +691,7 @@ class Agent:
             with conn:
                 conn.settimeout(5)
                 channel = open_as_agent(conn, self.public)
-                channel.send({"name": socket.gethostname()})
+                channel.send({"name": socket.gethostname(), "mac": own_mac(conn.getsockname()[0])})
                 conn.settimeout(30)
                 while not self.stop.is_set():
                     request, sent = channel.recv()
@@ -597,6 +797,20 @@ class Agent:
         if cmd == "power":
             power(request.get("action"))
             return {}, b""
+        if cmd == "close":
+            return {"n": close_apps()}, b""
+        if cmd == "wake":  # учитель у Wi-Fi: пакет надсилає ПК, що підключений кабелем
+            macs = clean_macs(request.get("macs"))
+            threading.Thread(target=send_wake, args=(macs, own_ips()), daemon=True).start()
+            return {}, b""
+        if cmd in ("list", "read"):
+            try:
+                root = self.place(request.get("place"))
+            except Exception:
+                raise ControlError("err_no_folder")
+            if cmd == "list":
+                return {"files": list_works(root, bool(request.get("today")))}, b""
+            return {}, read_work(root, request.get("path"), int(request.get("at", 0)))
         raise ControlError("err_command")
 
     def _refresh_loop(self):
@@ -678,12 +892,14 @@ class Remote(threading.Thread):
                     sock.settimeout(10)
                     channel = open_as_teacher(sock, self.key)
                     try:
-                        name = channel.recv()[0].get("name", "")
+                        hello = channel.recv()[0]
+                        name = hello.get("name", "")
                     except (OSError, InvalidTag):  # ПК розірвав зв'язок: у нього ключ іншого вчителя
                         error = "row_denied"
                         raise
                     self.online = True
-                    self.ui("state", self.host, online=True, name=str(name)[:60])
+                    mac = clean_macs([hello.get("mac") or neighbour_mac(self.host)])
+                    self.ui("state", self.host, online=True, name=str(name)[:60], **({"mac": mac[0]} if mac else {}))
                     self._serve(channel)
             except (OSError, ValueError, InvalidTag):
                 pass

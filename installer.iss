@@ -2,7 +2,7 @@
 ; Build: build.bat or GitHub Actions. Version can be passed: ISCC /DAppVersion=1.2.0 installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.2.0"
+  #define AppVersion "2.3.0"
 #endif
 #define AppExe "pc-transfer.exe"
 
@@ -38,7 +38,13 @@ Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
+#if FileExists("dist-legacy\" + AppExe)
+; two builds in one installer: Python 3.12 (64-bit, Windows 10+) and Python 3.8 (32-bit, Windows 7 SP1, 8, 8.1)
+Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion; Check: not UseLegacy
+Source: "dist-legacy\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion; Check: UseLegacy
+#else
 Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 ; classroom template next to the installer (if any): the app applies and removes it on first launch
 Source: "{src}\pc-transfer-template.json"; DestDir: "{userappdata}\PcTransfer"; DestName: "template.json"; Flags: external skipifsourcedoesntexist ignoreversion
 
@@ -65,6 +71,15 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,PC Class}"; Flags: 
 Filename: "{app}\{#AppExe}"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent
 
 [Code]
+// Old Windows and 32-bit PCs get the legacy build; /LEGACY=1 forces it (used in tests).
+function UseLegacy: Boolean;
+var
+  V: TWindowsVersion;
+begin
+  GetWindowsVersionEx(V);
+  Result := (V.Major < 10) or (not IsX64Compatible) or (ExpandConstant('{param:LEGACY|0}') = '1');
+end;
+
 // Before copying files: stop every running pc-transfer.exe of this user (the app in the tray,
 // both PyInstaller processes, the copy that started this update) and wait until the exe is free.
 // Without this the update fails with "DeleteFile failed; code 5. Access is denied".

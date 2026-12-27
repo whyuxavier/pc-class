@@ -94,6 +94,17 @@ remote.do("open", kind="app", value="notepad")
 assert wait("result")["error"] is None
 time.sleep(3)
 assert "notepad" in subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
+remote.do("close")
+print("closed", wait("result")["reply"])
+time.sleep(3)
+assert "notepad" not in subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
+remote.do("wake", macs=["aa-bb-cc-dd-ee-ff"])
+assert wait("result")["error"] is None
+works = Path("works")
+result = app.collect_works("127.0.0.1", classroom.teacher_key("teacher"), {"kind": "path", "path": r"C:\Lesson"},
+                           True, works, lambda n: None, threading.Event())
+print("collected", result, list(works.rglob("*")))
+assert result == (1, 0) and next(works.rglob("lesson*.txt")).read_text() == "hello"
 remote.do("open", kind="app", value="no-such-program-42")
 assert wait("result")["error"] == "err_open"
 
@@ -157,6 +168,20 @@ ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)  # хре
 expect(False)
 assert send("2468")[0] == "ok", "у фоні файли приймаються"
 print("tray ok")
+
+
+# програма потрібної збірки: 32-бітна для старих Windows або звичайна
+data = Path(exe).read_bytes()[:4096]
+machine = int.from_bytes(data[int.from_bytes(data[60:64], "little") + 4:][:2], "little")
+assert machine == (0x14C if "legacy" in sys.argv else 0x8664), hex(machine)
+
+# підготовка до ввімкнення через мережу
+with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Power") as key:
+    assert winreg.QueryValueEx(key, "HiberbootEnabled")[0] == 0
+ip = app.local_ip()
+mac = classroom.own_mac(ip)
+print("mac", ip, mac)
+assert classroom.clean_macs([mac]) == [mac]
 
 links = [p.name for p in Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs").glob("PC Class*")]
 assert links, "немає ярлика"

@@ -134,6 +134,27 @@ root._build("class")  # після зміни мови чи теми, як і п
 assert order() == [("10.0.0.3", "PC-C"), ("10.0.0.9", "PC-A"), ("10.0.0.1", "Оля")]
 assert app.load_settings()["class_hosts"][2]["alias"] == "Оля"
 
+# увімкнення: адреса карти запам'ятовується, вмикаються лише вимкнені ПК
+sent, menus = [], []
+classroom.send_wake = lambda macs, ips, hosts: sent.append((macs, hosts))
+root._class_popup = lambda button, items: menus.append([i and (i[0], bool(i[2])) for i in items])
+root._class_event("state", {"host": "10.0.0.3", "online": True, "name": "PC-C", "mac": "aa-bb-cc-dd-ee-03"})
+assert app.load_settings()["class_hosts"][0]["mac"] == "aa-bb-cc-dd-ee-03"
+root._class_event("state", {"host": "10.0.0.3", "online": False})
+root._build("class")
+assert root.c_buttons["power"].instate(["!disabled"]) and root.c_buttons["files"].instate(["disabled"])
+root._class_power()
+assert menus[-1][0] == (app.t("class_wake", n=3), True) and not any(i[1] for i in menus[-1][1:] if i)
+root.tiles["10.0.0.3"].select(True)
+root._class_wake()
+pump(lambda: sent)
+assert sent == [(["aa-bb-cc-dd-ee-03"], ["10.0.0.3"])]
+root.tiles["10.0.0.3"].select(False)
+root._class_wake()
+assert "PC-A" in root.c_status.cget("text")
+root._class_event("state", {"host": "10.0.0.3", "online": True, "name": "PC-D"})  # інший ПК, адреса карти невідома
+assert root.tiles["10.0.0.3"].mac == ""
+
 # рядок кнопок завжди вміщається
 for lang in app.LANGS:
     app.LANG = lang
