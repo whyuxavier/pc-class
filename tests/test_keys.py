@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ["APPDATA"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import pc_transfer as app
+import pc_class as app
 
 user = ctypes.windll.user32
 user.LoadKeyboardLayoutW.restype = ctypes.c_void_p

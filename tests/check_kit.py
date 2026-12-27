@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import classroom
 import monster
-import pc_transfer as app
+import pc_class as app
 from PIL import Image
 
 template = app.settings_path().with_name("template.json")

@@ -9,11 +9,11 @@ sys.stdout.reconfigure(encoding="utf-8")
 os.environ["APPDATA"] = os.environ["HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import classroom
-import pc_transfer as app
+import pc_class as app
 from PIL import Image
 
 app.TIMER_OVER_SHOW = 1
-assert set(app.STRINGS) - set(app.POLISH) == {"app_name"}, "немає перекладу"
+assert all(len(pair) == len(app.LANGS) and all(pair) for pair in app.STRINGS.values()), "немає перекладу"
 
 key = classroom.teacher_key(app.settings_path().parent)
 app.save_settings({"lang": "uk", "theme": "light", "teacher_pub": classroom.public_text(key), "control": True})

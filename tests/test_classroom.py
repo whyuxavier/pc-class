@@ -114,7 +114,7 @@ assert c.mac_in_ipconfig(text, "192.168.1.9") == ""
 
 # роботи учнів
 import os
-import pc_transfer as app
+import pc_class as app
 desktop = {"kind": "std", "key": "Desktop"}
 pull = lambda place, today, out: app.collect_works("127.0.0.1", key, place, today, out, sizes_got.append,
                                                    threading.Event(), PORT)

@@ -1,6 +1,6 @@
 # PC Class
 
-**English** · [Українська](README.uk.md) · [Polski](README.pl.md)
+**English** · [Українська](README.uk.md)
 
 Formerly PC-Transfer. A small Windows app that shows the screens of classroom PCs, opens links and programs on them and moves folders and files between computers on a local network (Wi-Fi or Ethernet): from an old laptop to a new PC, or from a teacher's laptop to every computer in a classroom at once.
 
@@ -8,27 +8,30 @@ Formerly PC-Transfer. A small Windows app that shows the screens of classroom PC
 
 ## Features
 
-- **Send**: transfer standard folders (Desktop, Documents, Downloads, Pictures, Music, Videos), any other folders and separate files to another PC
+- A menu on the left: the lesson (Classroom, Send files, Collect work, Receive) and setup (PC template, Getting started)
+- **Send files → To one PC**: transfer standard folders (Desktop, Documents, Downloads, Pictures, Music, Videos), any other folders and separate files to another PC
 - **Receive**: the PC shows a 4-digit code; transfers are accepted only with that code
-- **Send to group**: deliver one folder to many PCs at once. The laptop sends the data only once, and the PCs forward it to each other over the LAN
+- **Send files → To several PCs**: deliver one folder to many PCs at once. The laptop sends the data only once, and the PCs forward it to each other over the LAN
 - Automatic discovery of computers on the network, plus manual IPs and ranges (`192.168.1.21-30`)
 - A list of installed programs, saved as a text file, so you know what to reinstall on the new PC
 - "Put standard folders into this PC's own folders": Documents go to Documents, Desktop to Desktop, even if the two PCs use different Windows languages or OneDrive. Existing files are never overwritten; identical ones are skipped
 - PC control: turn on over the network (Wake-on-LAN), shut down, restart, close all apps
 - Collect students' work from all PCs, a separate folder for each
 - Progress, speed and time remaining, with file modification dates preserved
-- Ukrainian, English and Polish interface, light, dark or system theme
+- Ukrainian and English interface, light, dark or system theme
 - Optional start with Windows, so classroom PCs are always ready to receive
 - Classroom template: set the PIN, folder and autostart once and install them on every PC from a USB drive
 - Update notifications: when a new release appears on GitHub, the app offers to download and install it in one click
 
 ## Screenshots
 
-| Send | Receive |
+| First start | Getting started |
 |---|---|
+| ![First start](screenshots/start.png) | ![Getting started](screenshots/guide.png) |
+| **Send to one PC** | **Receive** |
 | ![Send](screenshots/send.png) | ![Receive](screenshots/receive.png) |
-| **Send to group** | **Settings** |
-| ![Send to group](screenshots/group.png) | ![Settings](screenshots/settings.png) |
+| **Send to several PCs** | **Settings** |
+| ![Send to several PCs](screenshots/group.png) | ![Settings](screenshots/settings.png) |
 
 ## Installation
 
@@ -58,7 +61,7 @@ Requires [Python 3.8+](https://www.python.org/downloads/) with **Add Python to P
 
 ```
 pip install sv-ttk pillow cryptography pystray
-python pc_transfer.py
+python pc_class.py
 ```
 
 ## How to use
@@ -66,7 +69,7 @@ python pc_transfer.py
 ### One PC to another
 
 1. On the **new PC**, click **Receive**. A 4-digit code appears.
-2. On the **old PC**, click **Send**:
+2. On the **old PC**, open **Send files → To one PC**:
    - tick the folders you need, or add your own with the folder and file buttons;
    - click the search button and pick the new PC (or type its IP, shown on the new PC's screen);
    - enter the code and click **Send**.
@@ -78,7 +81,7 @@ By default, files are saved to `Transferred data\<old PC name>` in the user fold
 
 To avoid setting up every PC by hand:
 
-1. On your laptop, open **Settings → Classroom template**, set the PIN and the folder for files, choose “Files only” or “Files and control”, click **Create…** and choose a USB drive. The `PC Class` folder will contain the installer, `install.bat` and a settings file.
+1. On your laptop, open **PC template** in the menu, set the PIN and the folder for files, choose “Files only” or “Files and control”, click **Create…** and choose a USB drive. The `PC Class` folder will contain the installer, `install.bat` and a settings file.
 2. Run `install.bat` on every PC. The app installs without installer windows, takes the settings and starts waiting for files.
 
 On the first install Windows asks for administrator permission once, to add the app to the firewall. Install under the Windows account that students use. “Prepare the PCs to be turned on over the network” sets Windows up for [Wake-on-LAN](#turning-pcs-on-over-the-network). To change the PIN on all PCs, create a new template and run `install.bat` again.
@@ -87,8 +90,8 @@ The settings file contains the PIN, so do not leave the drive with students. Set
 
 ### One folder to many PCs (classroom)
 
-1. Every classroom PC needs the same **group PIN** and **Receive** open. The easiest way is the [template](#classroom-template). Without it the default code `1234` is used; you can change it in **Settings** (gear icon).
-2. On your laptop, open **Send to group**:
+1. Every classroom PC needs the same **group PIN** and **Receive** open. The easiest way is the [template](#classroom-template). Without it the default code `1234` is used; you can change it in **Settings** at the bottom of the menu.
+2. On your laptop, open **Send files → To several PCs**:
    - add the folder or files;
    - choose where to put them on each PC: Desktop, Documents or another folder such as `C:\Lesson`;
    - click search to find the PCs, or add IPs or a range;
@@ -99,10 +102,10 @@ How it works: the laptop sends the data to the first PC only. That PC splits the
 
 ## Classroom mode
 
-The switch at the top: **Files** is transfer only, **Classroom** shows the screens of all PCs and simple commands.
+The app opens on **Classroom**: the screens of all PCs and simple commands. PCs you have already added connect by themselves, and new ones are searched for right away. If there are none yet, **Getting started** in the menu shows the four steps. The ≡ button collapses the menu to icons and leaves more room for the screens.
 
 - All screens at once; double-click opens one at full size (view only)
-- **Refresh**: reconnect to all PCs and find new ones when a connection drops or a PC is missing
+- **Refresh** (**Find PCs** while the list is empty): reconnect to all PCs and find new ones when a connection drops or a PC is missing
 - **Open**: a link in a new Chrome window (Edge if there is no Chrome) on top of all apps, or a program from the list on the selected PCs
 - **Files**: send to the selected PCs or [collect work](#collecting-students-work)
 - **Lock**: the screen is covered by a random dozing pixel monster, your own text or a plain colour (chosen in the settings)
@@ -116,7 +119,7 @@ To make PCs appear here, install a [template](#classroom-template) with **Files 
 
 ### Collecting students' work
 
-1. Select the PCs and click **Files → Collect work…**.
+1. Open **Collect work** in the menu and tick the PCs, or select them in Classroom and click **Files → Collect work**.
 2. Choose where to take the files from: Desktop, Documents or another folder. “Only today's files” keeps those created or changed today by the student PC's clock.
 3. Click **Collect**. You get a folder named with the date and time, with a separate folder for each PC inside.
 
@@ -168,7 +171,7 @@ Good to know:
 
 | Setting | Description |
 |---|---|
-| Language | Ukrainian, English or Polish |
+| Language | Ukrainian or English |
 | Theme | Light, dark or as in Windows |
 | Folder for received files | Where files from a regular transfer are saved |
 | Group PIN | A fixed code the PC accepts files with. The default is `1234`. If empty, a random code is shown each time |
@@ -203,7 +206,7 @@ Two computers can be connected with a regular Ethernet cable without a router. T
 
 1. Run the app twice.
 2. In the first window, click **Receive**.
-3. In the second window, click **Send**, untick the standard folders, add a small test folder, enter `127.0.0.1` and the code from the first window.
+3. In the second window, open **Send files → To one PC**, untick the standard folders, add a small test folder, enter `127.0.0.1` and the code from the first window.
 
 ## Troubleshooting
 
@@ -248,13 +251,13 @@ Some antivirus programs are suspicious of executables built with PyInstaller. If
 - Screens and commands: TCP and UDP, port `50507`, Ed25519 + X25519 + ChaCha20-Poly1305
 - Files are not encrypted, so use the app only on your own trusted network
 - Service files `desktop.ini` and `Thumbs.db` are not transferred
-- Python: `pc_transfer.py` (the app), `classroom.py` (screens and commands) and `monster.py` (monsters)
+- Python: `pc_class.py` (the app), `classroom.py` (screens and commands) and `monster.py` (monsters)
 
 ## Repository files
 
 | File | Purpose |
 |---|---|
-| `pc_transfer.py` | The app |
+| `pc_class.py` | The app |
 | `classroom.py` | Screens and commands, encryption |
 | `monster.py` | Dozing pixel monsters for locked screens |
 | `app.ico` | App and installer icon |

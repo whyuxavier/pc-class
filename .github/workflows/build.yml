@@ -28,13 +28,15 @@ jobs:
           # Windows 7 and 8 may not have the Universal C Runtime, so it goes inside the exe
           $ucrt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Redist\*\ucrt\DLLs\x86" -Directory | Select-Object -Last 1
           if (-not $ucrt) { throw "Universal C Runtime not found" }
-          python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." --add-binary "$($ucrt.FullName)\*.dll;." --collect-data sv_ttk --hidden-import pystray._win32 pc_transfer.py
+          python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." --add-binary "$($ucrt.FullName)\*.dll;." --collect-data sv_ttk --hidden-import pystray._win32 pc_class.py
           if ($LASTEXITCODE) { exit 1 }
 
       - name: Test screens and commands
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           python tests/test_classroom.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_menu.py
           if ($LASTEXITCODE) { exit 1 }
           python tests/test_windows.py
 
@@ -61,7 +63,7 @@ jobs:
       - name: Build pc-transfer.exe
         run: |
           python -m pip install --upgrade pyinstaller sv-ttk pillow cryptography pystray
-          python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." --collect-data sv_ttk --hidden-import pystray._win32 pc_transfer.py
+          python -m PyInstaller --onefile --noconsole --clean --name pc-transfer --icon app.ico --add-data "app.ico;." --collect-data sv_ttk --hidden-import pystray._win32 pc_class.py
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -73,9 +75,11 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer.iss
 
       - name: Test screens and commands
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           python tests/test_classroom.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_menu.py
           if ($LASTEXITCODE) { exit 1 }
           python tests/test_windows.py
           if ($LASTEXITCODE) { exit 1 }
@@ -119,6 +123,7 @@ jobs:
           name: test-screens
           path: |
             screen.png
+            menu-*.png
             locked.png
             browser.png
             shared.png
