@@ -14,6 +14,8 @@ Formerly PC-Transfer. A small Windows app that shows the screens of classroom PC
 - Automatic discovery of computers on the network, plus manual IPs and ranges (`192.168.1.21-30`)
 - A list of installed programs, saved as a text file, so you know what to reinstall on the new PC
 - "Put standard folders into this PC's own folders": Documents go to Documents, Desktop to Desktop, even if the two PCs use different Windows languages or OneDrive. Existing files are never overwritten; identical ones are skipped
+- PC control: turn on over the network (Wake-on-LAN), shut down, restart, close all apps
+- Collect students' work from all PCs, a separate folder for each
 - Progress, speed and time remaining, with file modification dates preserved
 - Ukrainian, English and Polish interface, light, dark or system theme
 - Optional start with Windows, so classroom PCs are always ready to receive
@@ -38,9 +40,21 @@ Windows may show a SmartScreen warning because the app is not digitally signed. 
 
 To uninstall, use Settings → Apps → PC Class.
 
+### Older Windows versions
+
+There is one installer for everyone; it picks the right build itself.
+
+| Windows | Works? |
+|---|---|
+| 10, 11 (64-bit) | Yes, the main build |
+| 7 SP1, 8, 8.1 and any 32-bit version from 7 | Test build: the same features, but not yet checked on real old PCs. Tell us in [Issues](https://github.com/whyuxavier/pc-class/issues) how it works for you |
+| XP, Vista | No: the libraries the app needs do not support them |
+
+Windows 7 needs Service Pack 1 and update KB2533623 (or the later KB3063858). If the app does not start, install them first. On Windows 7 and 8 the network wake-up preparation may be incomplete; then follow the [manual steps](#turning-pcs-on-over-the-network).
+
 ### Running without installing
 
-Requires [Python 3.9+](https://www.python.org/downloads/) with **Add Python to PATH** checked. Without extra packages only file transfer works:
+Requires [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked. Without extra packages only file transfer works:
 
 ```
 pip install sv-ttk pillow cryptography pystray
@@ -67,7 +81,7 @@ To avoid setting up every PC by hand:
 1. On your laptop, open **Settings → Classroom template**, set the PIN and the folder for files, choose “Files only” or “Files and control”, click **Create…** and choose a USB drive. The `PC Class` folder will contain the installer, `install.bat` and a settings file.
 2. Run `install.bat` on every PC. The app installs without installer windows, takes the settings and starts waiting for files.
 
-On the first install Windows asks for administrator permission once, to add the app to the firewall. Install under the Windows account that students use. To change the PIN on all PCs, create a new template and run `install.bat` again.
+On the first install Windows asks for administrator permission once, to add the app to the firewall. Install under the Windows account that students use. “Prepare the PCs to be turned on over the network” sets Windows up for [Wake-on-LAN](#turning-pcs-on-over-the-network). To change the PIN on all PCs, create a new template and run `install.bat` again.
 
 The settings file contains the PIN, so do not leave the drive with students. Settings protection stops casual changes; it does not replace Windows account restrictions.
 
@@ -90,21 +104,63 @@ The switch at the top: **Files** is transfer only, **Classroom** shows the scree
 - All screens at once; double-click opens one at full size (view only)
 - **Refresh**: reconnect to all PCs and find new ones when a connection drops or a PC is missing
 - **Open**: a link in a new Chrome window (Edge if there is no Chrome) on top of all apps, or a program from the list on the selected PCs
-- **Files**: send to the selected PCs
+- **Files**: send to the selected PCs or [collect work](#collecting-students-work)
 - **Lock**: the screen is covered by a random dozing pixel monster, your own text or a plain colour (chosen in the settings)
 - **My screen**: the selected PCs see your screen, either full screen (students only watch) or in a window (they can follow along). The app asks every time until you tick “Don't ask again”
 - **Message**: a short text in the middle of the screen and a countdown timer in the corner that ends with “Time is up”
-- **Power**: restart, shut down or update the app on the selected PCs
+- **Power**: [turn on](#turning-pcs-on-over-the-network), restart, shut down, close all apps or update PC Class. When apps are closed, those with unsaved work ask the student whether to save it
 - **Rename**: right-click a screen. Only the teacher sees the name; the Windows name of the PC does not change
 - **Swap places**: drag one screen onto another
 
 To make PCs appear here, install a [template](#classroom-template) with **Files and control** on them. With "Files only" the screen is never transmitted.
 
+### Collecting students' work
+
+1. Select the PCs and click **Files → Collect work…**.
+2. Choose where to take the files from: Desktop, Documents or another folder. “Only today's files” keeps those created or changed today by the student PC's clock.
+3. Click **Collect**. You get a folder named with the date and time, with a separate folder for each PC inside.
+
+The files stay on the student PCs. Shortcuts and system files are not copied. The transfer is encrypted.
+
+### Turning PCs on over the network
+
+The app sends a Wake-on-LAN signal and the network card turns the PC on. This needs to be set up once on each PC.
+
+**1. BIOS.** Turn the PC on and immediately press Del or F2 (HP: F10, Lenovo: F1 or F2). In the power section, enable wake-up over the network and disable deep power saving:
+
+| Manufacturer | Enable | Disable |
+|---|---|---|
+| ASUS | Advanced → APM Configuration → Power On By PCI-E | ErP |
+| MSI | Wake Up Event Setup → Resume By PCI-E Device | ErP Ready |
+| Gigabyte | Wake on LAN | ErP |
+| Dell | Power Management → Wake on LAN: LAN Only | Deep Sleep Control |
+| HP | Wake On LAN | S5 Maximum Power Savings |
+| Lenovo | Power → Wake on LAN | Enhanced Power Saving Mode |
+
+Names depend on the model. Press F10 to save.
+
+**2. Windows.** Create a [template](#classroom-template) with “Prepare the PCs to be turned on over the network” ticked, run `install.bat` and restart the PC. Or do it by hand:
+
+- Control Panel → Power Options → Choose what the power buttons do → turn off Fast Startup;
+- Device Manager → Network adapters → your card → Power Management → allow this device to wake the computer;
+- on the Advanced tab, set Wake on Magic Packet (and Shutdown Wake-On-Lan, if present) to Enabled.
+
+**3. PC Class.** Open Classroom once while all PCs are on, so the app remembers their network cards. After that use **Power → Turn on**. If no switched-off PC is selected, all of them are turned on.
+
+Good to know:
+
+- The PC must be connected by cable. A PC that is off usually does not wake over Wi-Fi.
+- The teacher's laptop can be on Wi-Fi in the same network. If the access point blocks the signal, turn one PC on by hand: PC Class passes the signal on through it.
+- A PC appears in Classroom after someone signs in to Windows. If there is a password, it has to be typed in.
+- After a power cut some PCs do not wake until they are turned on by hand once.
+- Not every PC can wake from a full shutdown: it depends on the motherboard and the network card.
+
 ### Privacy and security
 
 - When the teacher starts watching, the student sees "The teacher can see this screen" for a few seconds (at most once every 45 minutes). After that the tooltip of the icon near the clock says so. Let students and parents know that the classroom uses such a program.
 - Only the PC where the template was created can control the others: the teacher's key is stored in `%APPDATA%\PcTransfer\teacher.key` and is never copied to the USB drive. Do not share this file. If it is lost, create a new template and install it on all PCs.
-- Screens and commands are encrypted. Files are transferred without encryption.
+- Screens, commands and collected work are encrypted. Files you send out are transferred without encryption.
+- The teacher can copy files from PCs where control is allowed. Let students know.
 - A student cannot quit the app without the PIN but can end it in Task Manager. The PC then goes offline in Classroom.
 - Locking helps get attention but is not a security barrier: Ctrl+Alt+Del works. If the connection to the laptop is lost, the screen unlocks by itself in about 10–40 seconds. Sharing your screen stops by itself too.
 
@@ -157,6 +213,7 @@ Two computers can be connected with a regular Ethernet cable without a router. T
 | "Could not connect" | Allow the app in the firewall and set the network type to Private. |
 | "Wrong code" | Enter the code currently shown on the other PC (or the same group code on all PCs). |
 | "Could not open the port" | The app is already running in Receive mode on this PC (possibly minimized). Close the extra window. |
+| A PC does not turn on from Classroom | Check the BIOS, Fast Startup and the cable using the [guide](#turning-pcs-on-over-the-network). Is the network light on while the PC is off? If not, the card has no power: disable ErP in the BIOS. |
 | Some files were skipped | A file was open in another program or access was denied. Close the programs and send again. |
 
 ## Building the installer
@@ -177,6 +234,8 @@ GitHub Actions builds `PC-Class-Setup.exe` and attaches it to the release. To te
 1. Install Python and [Inno Setup 6](https://jrsoftware.org/isdl.php) (or `winget install JRSoftware.InnoSetup`).
 2. Run `build.bat`.
 
+A local build makes only the main version; the build for older Windows (Python 3.8, 32-bit) is added by GitHub Actions.
+
 Result: `dist\pc-transfer.exe` (the app) and `Output\PC-Class-Setup.exe` (the installer).
 
 Some antivirus programs are suspicious of executables built with PyInstaller. If that happens, add the file to exclusions.
@@ -185,6 +244,7 @@ Some antivirus programs are suspicious of executables built with PyInstaller. If
 
 - File transfer: TCP, port `50505`
 - Discovery: UDP broadcast, port `50506`
+- Turning PCs on: UDP, port `9`, magic packet
 - Screens and commands: TCP and UDP, port `50507`, Ed25519 + X25519 + ChaCha20-Poly1305
 - Files are not encrypted, so use the app only on your own trusted network
 - Service files `desktop.ini` and `Thumbs.db` are not transferred

@@ -94,6 +94,26 @@ remote.do("open", kind="app", value="notepad")
 assert wait("result")["error"] is None
 time.sleep(3)
 assert "notepad" in subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
+
+
+def keep_only_notepad():
+    """Ховає решту вікон: серед них консоль самого GitHub Actions, її закривати не можна."""
+    user = ctypes.windll.user32
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def look(hwnd, _):
+        title, cls = ctypes.create_unicode_buffer(99), ctypes.create_unicode_buffer(99)
+        user.GetWindowTextW(ctypes.c_void_p(hwnd), title, 99)
+        user.GetClassNameW(ctypes.c_void_p(hwnd), cls, 99)
+        if user.IsWindowVisible(ctypes.c_void_p(hwnd)) and cls.value not in classroom.SHELL_WINDOWS:
+            print("window", cls.value, title.value)
+            if cls.value != "Notepad":
+                user.ShowWindow(ctypes.c_void_p(hwnd), 0)
+        return True
+    user.EnumWindows(look, None)
+
+
+keep_only_notepad()
 remote.do("close")
 print("closed", wait("result")["reply"])
 time.sleep(3)
