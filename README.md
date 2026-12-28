@@ -39,9 +39,45 @@ Formerly PC-Transfer. A small Windows app that shows the screens of classroom PC
 2. Run it on every computer. No administrator rights are required.
 3. Open **PC Class** from the desktop or the Start menu.
 
-Windows may show a SmartScreen warning because the app is not digitally signed. Click **More info → Run anyway**.
+Windows or your antivirus may show a warning. It does not mean that a virus was found: [why it happens and what to do](#windows-or-an-antivirus-blocks-the-app).
 
 To uninstall, use Settings → Apps → PC Class.
+
+### Windows or an antivirus blocks the app
+
+PC Class contains no viruses. Protection software stops it because it does not know the app, not because it found a threat:
+
+- **No digital signature.** This is a paid certificate that confirms the author. Without it Windows says “Unknown publisher”.
+- **The app is new.** Protection software trusts files that thousands of people have already downloaded.
+- **It controls other PCs.** Teachers need screen viewing, locking and starting programs, but some malware behaves the same way, so antivirus programs look more closely.
+
+You can check it yourself:
+
+- all the code is open in this repository, and GitHub builds the installer from it ([build log](https://github.com/whyuxavier/pc-class/actions));
+- the app works on the local network and contacts only GitHub on the internet, to look for updates;
+- the file's checksum must match the one shown next to it in [Releases](https://github.com/whyuxavier/pc-class/releases): `certutil -hashfile PC-Class-Setup.exe SHA256`;
+- [VirusTotal](https://www.virustotal.com) checks the file with dozens of antivirus engines. One or two doubts out of many usually mean a false alarm.
+
+Download PC Class only from this repository. If the file came from elsewhere, the checksum differs or the antivirus names a specific virus, do not run it and tell us in [Issues](https://github.com/whyuxavier/pc-class/issues).
+
+**The blue “Windows protected your PC” window (SmartScreen).** Click **More info → Run anyway**.
+
+**Smart App Control, Windows 11 only.** It blocks unsigned apps and has no “Run anyway” button. Windows offers no exception for a single app, so PC Class will run only with this feature turned off:
+
+1. Open **Windows Security → App & browser control → Smart App Control settings**.
+2. Choose **Off** and run the installer again.
+
+Before you turn it off: the PC loses one layer of protection against unknown apps, although Windows antivirus and SmartScreen keep working. On school PCs, agree it with whoever is responsible for them. An updated Windows 11 lets you turn the feature on again; older versions need Windows to be reinstalled. Once on, it may block PC Class again.
+
+**Avast or AVG: a suspicious file message, then “Error 5: Access is denied”.** The antivirus held the installer while checking it, so the installation stopped:
+
+1. Close the error and wait for the result. It usually takes a few minutes, sometimes a few hours.
+2. Run `PC-Class-Setup.exe` (or `install.bat` from the USB drive) again.
+3. If Avast still blocks it, add exceptions: **Menu → Settings → General → Exceptions → Add exception**. You need the file `PC-Class-Setup.exe` and the folder `%LOCALAPPDATA%\Programs\PcTransfer`.
+
+**Another antivirus (ESET, Norton, Avira and so on).** The order is the same: wait for the check to finish, run the installer again and, if that does not help, exclude the same file and folder. If the file is in quarantine, restore it. There is no need to turn the antivirus off completely.
+
+In a classroom, install on one PC first to see how its protection reacts before you go round the rest.
 
 ### Older Windows versions
 
@@ -217,6 +253,9 @@ Two computers can be connected with a regular Ethernet cable without a router. T
 | "Wrong code" | Enter the code currently shown on the other PC (or the same group code on all PCs). |
 | "Could not open the port" | The app is already running in Receive mode on this PC (possibly minimized). Close the extra window. |
 | A PC does not turn on from Classroom | Check the BIOS, Fast Startup and the cable using the [guide](#turning-pcs-on-over-the-network). Is the network light on while the PC is off? If not, the card has no power: disable ErP in the BIOS. |
+| “Error 5: Access is denied” during installation | The antivirus is holding the installer. Wait for the check to finish and run it again: [details](#windows-or-an-antivirus-blocks-the-app). |
+| `install.bat` says “Installation failed” | This is usually protection software too. Run `PC-Class-Setup.exe` from the same folder by hand to see the reason. |
+| A PC is on but its screen is not there yet | This is normal: Windows has to start, sign in and launch PC Class. Wait about a minute or click **Refresh**. |
 | Some files were skipped | A file was open in another program or access was denied. Close the programs and send again. |
 
 ## Building the installer
@@ -241,7 +280,7 @@ A local build makes only the main version; the build for older Windows (Python 3
 
 Result: `dist\pc-transfer.exe` (the app) and `Output\PC-Class-Setup.exe` (the installer).
 
-Some antivirus programs are suspicious of executables built with PyInstaller. If that happens, add the file to exclusions.
+Some antivirus programs are suspicious of executables built with PyInstaller: [what to do](#windows-or-an-antivirus-blocks-the-app).
 
 ## Technical details
 
