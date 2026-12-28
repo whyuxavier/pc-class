@@ -295,3 +295,7 @@ GitHub Actions збере `PC-Class-Setup.exe` і додасть його до �
 ## Подяки
 
 Іконки: [Lucide](https://lucide.dev), ліцензія ISC. Див. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Ліцензія
+
+[MIT](LICENSE) © Олександр Мрочко. Сторонні компоненти мають власні ліцензії: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

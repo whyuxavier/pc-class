@@ -309,3 +309,7 @@ Some antivirus programs are suspicious of executables built with PyInstaller: [w
 ## Credits
 
 Icons: [Lucide](https://lucide.dev), ISC License. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+[MIT](LICENSE) © Oleksandr Mrochko. Third-party components keep their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
