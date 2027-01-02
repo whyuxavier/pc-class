@@ -594,6 +594,20 @@ STRINGS = {
                       "Note: “Only today's files” is off, so this applies to every file in the folder."),
     "collect_erased": ("Зібрані файли переміщено в Кошик на ПК учнів.",
                        "The collected files are in the Recycle Bin on the students' PCs."),
+    "clean_btn": ("Прибрати з ПК учнів…", "Remove from students' PCs…"),
+    "clean_title": ("Прибрати перевірені роботи", "Remove checked work"),
+    "clean_text": ("Виберіть збір. Його файли перемістяться в Кошик на ПК учнів, а ваші копії лишаться.",
+                   "Choose a collection. Its files will go to the Recycle Bin on the students' PCs; your copies stay."),
+    "clean_row": ("{time}   ·   {place}   ·   файлів: {n}   ·   ПК: {pcs}", "{time}   ·   {place}   ·   files: {n}   ·   PCs: {pcs}"),
+    "clean_go": ("Перемістити в Кошик", "Move to Recycle Bin"),
+    "clean_no_copy": ("Вашої копії цих робіт уже немає в папці:\n{path}\n\nУсе одно прибрати їх з ПК учнів?",
+                      "Your copy of this work is no longer in the folder:\n{path}\n\nRemove it from the students' PCs anyway?"),
+    "clean_now": ("Прибираю: {ok} з {n} ПК", "Removing: {ok} of {n} PCs"),
+    "clean_done": ("Переміщено в Кошик: {n}.", "Moved to the Recycle Bin: {n}."),
+    "clean_left": ("Лишилося: {n}. Ці файли відкриті в програмах або змінилися після збору.",
+                   "Still there: {n}. These files are open or have changed since they were collected."),
+    "clean_off": ("Не на зв'язку: {names}. Їх можна прибрати пізніше.", "Offline: {names}. You can remove these later."),
+    "err_gone": ("Файлу вже немає на ПК учня.", "The file is no longer on the student's PC."),
     "collect_kept": ("Лишилося на ПК учнів: {n}. Ці файли відкриті в програмах, змінилися або на ПК стара версія "
                      "PC Class.",
                      "Still on the students' PCs: {n}. These files are open, have changed, or the PC has an old "
@@ -1154,9 +1168,10 @@ def resolve_place(place):
     raise TransferError(t("err_place"))
 
 
-def collect_works(host, key, place, today, folder, progress, cancel, port=None, erase=False):
+def collect_works(host, key, place, today, folder, progress, cancel, port=None, erase=False, log=None):
     """Забирає файли з одного ПК окремим з'єднанням, тож екран і блокування працюють далі.
     erase — після збору прибрати файл у Кошик на ПК учня: лише той, що вже цілий на диску вчителя.
+    log — сюди додаються [шлях, розмір, SHA-256] файлів, які збережено в учителя й лишилися на ПК учня.
     → (скільки збережено, скільки не прочиталося, скільки не вдалося прибрати)."""
     with socket.create_connection((host, port or classroom.PORT), timeout=6) as sock:
         sock.settimeout(60)
@@ -1204,14 +1219,66 @@ def collect_works(host, key, place, today, folder, progress, cancel, port=None, 
                 if not whole and tmp.exists():
                     tmp.unlink()
             saved += whole
+            left = whole
             if erase and whole:
                 try:
                     if target.stat().st_size != at:
                         raise classroom.ControlError("err_changed")
                     ask(cmd="erase", path=rel, size=at, sha256=digest.hexdigest())
+                    left = False
                 except classroom.ControlError:
                     kept += 1
+            if left and log is not None:
+                log.append([rel, at, digest.hexdigest()])
         return saved, bad, kept
+
+
+def erase_works(host, key, place, files, cancel, port=None):
+    """Прибирає в Кошик раніше зібрані файли. Змінений після збору файл лишається.
+    → (скільки прибрано, файли, що лишилися)."""
+    done, left = 0, []
+    with socket.create_connection((host, port or classroom.PORT), timeout=6) as sock:
+        sock.settimeout(60)
+        channel = classroom.open_as_teacher(sock, key)
+        channel.recv()
+        for n, (rel, size, digest) in enumerate(files):
+            if cancel.is_set():
+                return done, left + files[n:]
+            channel.send({"cmd": "erase", "place": place, "path": rel, "size": size, "sha256": digest})
+            error = channel.recv()[0].get("error")
+            if error == "err_command":
+                raise classroom.ControlError("err_old")
+            if error and error != "err_gone":  # файл учень уже видалив сам — теж прибрано
+                left.append([rel, size, digest])
+            else:
+                done += 1
+    return done, left
+
+
+HISTORY = 30  # скільки останніх зборів пам'ятати
+
+
+def history_path():
+    return settings_path().with_name("collected.json")
+
+
+def load_history():
+    try:
+        data = json.loads(history_path().read_text(encoding="utf-8"))
+        return [x for x in data if isinstance(x, dict) and isinstance(x.get("pcs"), list) and x["pcs"]]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def save_history(items):
+    try:
+        path = history_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps([x for x in items if x["pcs"]][-HISTORY:], ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        unsaved.append(e)
 
 
 def _receive_stream(conn, total, emit, cancel, target_for):
@@ -4750,7 +4817,8 @@ class App(tk.Tk):
 
     def _class_files(self):
         self._class_popup("files", [(t("files_send"), self._class_send, True),
-                                    (t("files_collect"), self._class_collect, self._class_online())])
+                                    (t("files_collect"), self._class_collect, self._class_online()),
+                                    (t("clean_btn"), lambda: (self._go("collect"), self._clean_dialog()), bool(load_history()))])
 
     def _class_collect(self):
         """Відкриває «Зібрати роботи» з уже позначеними ПК."""
@@ -4846,9 +4914,120 @@ class App(tk.Tk):
         self.w_btn = ttk.Button(bottom, text=t("collect_go"), style="Accent.TButton", command=go)
         self.w_btn.pack(side="right")
         self.w_btn.state(["disabled" if self.collecting else "!disabled"])
-        self.w_status = ttk.Label(bottom, text="", style="Status.TLabel", wraplength=px(480), justify="left")
+        self.w_clean = ttk.Button(bottom, text=t("clean_btn"), command=self._clean_dialog)
+        self._clean_button()
+        self.w_status = ttk.Label(bottom, text="", style="Status.TLabel", wraplength=px(340), justify="left")
         self.w_status.pack(side="left", fill="x", expand=True)
         return f
+
+    def _clean_button(self):
+        """Кнопка є лише тоді, коли на ПК учнів лишилися зібрані роботи."""
+        if load_history():
+            self.w_clean.pack(side="right", padx=(0, px(8)), after=self.w_btn)
+        else:
+            self.w_clean.pack_forget()
+        self.w_clean.state(["disabled" if self.collecting else "!disabled"])
+
+    def _clean_dialog(self):
+        items = load_history()[::-1]
+        if self.collecting or not items:
+            return None
+        win, body = self._dialog(t("clean_title"))
+        ttk.Label(body, text=t("clean_text"), style="Card.TLabel", wraplength=px(520), justify="left").pack(anchor="w")
+        row = tk.Frame(body, bg=C["card"])
+        row.pack(fill="both", pady=(px(12), px(16)))
+        box = tk.Listbox(row, height=min(8, max(3, len(items))), width=64, activestyle="none", relief="flat",
+                         highlightthickness=1, highlightbackground=C["border"], bg=C["card"], fg=C["text"],
+                         selectbackground=C["soft"], selectforeground=C["text"], font=(FONT, 10), exportselection=False)
+        box.pack(side="left", fill="both", expand=True)
+        if len(items) > 8:
+            bar = ttk.Scrollbar(row, orient="vertical", command=box.yview)
+            bar.pack(side="right", fill="y")
+            box.config(yscrollcommand=bar.set)
+        for x in items:
+            place = x["place"]
+            where = place.get("path") or t("std_" + str(place.get("key")))
+            box.insert("end", t("clean_row", time=x["time"], place=where, n=sum(len(pc["files"]) for pc in x["pcs"]),
+                                pcs=len(x["pcs"])))
+        box.selection_set(0)
+
+        def go(*_):
+            item = items[box.curselection()[0]] if box.curselection() else None
+            if not item or (not Path(item["folder"]).is_dir() and not messagebox.askyesno(
+                    t("app_name"), t("clean_no_copy", path=item["folder"]), icon="warning", default="no", parent=win)):
+                return
+            win.destroy()
+            self._clean_start(item)
+        ttk.Button(body, text=t("clean_go"), style="Accent.TButton", command=go).pack(anchor="e")
+        win.go = go
+        win.grab_set()
+        box.focus_set()
+        return win
+
+    def _clean_start(self, item):
+        try:
+            key = self._teacher_key()
+        except (OSError, ValueError) as e:
+            self._fail(self.w_status, *problem(e))
+            return
+        # адреса ПК могла змінитися, тому шукаємо його за ім'ям у Windows
+        names = {tile.name: h for h, tile in self.tiles.items() if tile.name and tile.online}
+        jobs, away = [], []
+        for pc in item["pcs"]:
+            tile = self.tiles.get(pc["host"])
+            host = names.get(pc["name"]) if pc["name"] else pc["host"] if tile and tile.online else None
+            if host:
+                jobs.append((pc, host))
+            else:
+                away.append(pc["title"])
+        self.collecting = True
+        self.w_btn.state(["disabled"])
+        self.w_clean.state(["disabled"])
+        self.collect_cancel = threading.Event()
+        results, guard = [], threading.Lock()
+
+        def one(job):
+            pc, host = job
+            try:
+                done, left = erase_works(host, key, item["place"], pc["files"], self.collect_cancel)
+                result = (pc, done, left, "", "")
+            except Exception as e:
+                text, more = problem(e)
+                result = (pc, 0, pc["files"], text, more)
+            with guard:
+                results.append(result)
+                self.q.put(("class", "cleaning", {"ok": len(results), "n": len(jobs)}))
+
+        def work():
+            with ThreadPoolExecutor(8) as pool:
+                list(pool.map(one, jobs))
+            self.q.put(("class", "cleaned", {"item": item, "results": results, "away": away}))
+        self._collect_say(t("clean_now", ok=0, n=len(jobs)), C["muted"])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cleaned(self, d):
+        self.collecting = False
+        self.w_btn.state(["!disabled"])
+        item, history = d["item"], load_history()
+        left = {(pc["host"], pc["name"]): files for pc, _n, files, _e, _m in d["results"]}
+        for x in history:
+            if x["id"] == item["id"]:
+                for pc in x["pcs"]:
+                    pc["files"] = left.get((pc["host"], pc["name"]), pc["files"])
+                x["pcs"] = [pc for pc in x["pcs"] if pc["files"]]
+        save_history(history)
+        self._clean_button()
+        stuck = sum(len(files) for _pc, _n, files, error, _m in d["results"] if not error)
+        parts = [t("clean_done", n=sum(r[1] for r in d["results"]))]
+        parts += [t("clean_left", n=stuck)] if stuck else []
+        parts += [f"{pc['title']}: {error}" for pc, _n, _f, error, _m in d["results"] if error]
+        parts += [t("clean_off", names=", ".join(d["away"]))] if d["away"] else []
+        if len(parts) > 1:
+            more = "\n".join(f"{r[0]['title']}: {r[4]}" for r in d["results"] if r[4])
+            for label in (self.c_status, self.w_status):
+                self._fail(label, " ".join(parts), more)
+        else:
+            self._collect_say(parts[0], C["ok"])
 
     def _collect_sync(self):
         """Список ПК для збору робіт — ті самі, що в «Кабінеті»."""
@@ -4877,8 +5056,11 @@ class App(tk.Tk):
             return
         self.collecting = True
         self.w_btn.state(["disabled"])
+        self.w_clean.state(["disabled"])
         self.collect_cancel = threading.Event()
         names, taken = {}, set()
+        logs = {h: [] for h in hosts}
+        known = {h: self.tiles[h].name for h in hosts}
         for h in hosts:  # однакові назви не змішують роботи двох ПК
             name = clean_name(self.tiles[h].title)
             names[h] = name if name.casefold() not in taken else f"{name} ({h})"
@@ -4896,7 +5078,7 @@ class App(tk.Tk):
         def one(host):
             try:
                 result = collect_works(host, key, place, today, base / names[host], tell, self.collect_cancel,
-                                       erase=erase)
+                                       erase=erase, log=logs[host])
             except classroom.ControlError as e:
                 result = str(e)
             except Exception as e:
@@ -4911,6 +5093,10 @@ class App(tk.Tk):
                 list(pool.map(one, hosts))
             if not any(base.iterdir()):
                 base.rmdir()
+            pcs = [{"host": h, "name": known[h], "title": names[h], "files": logs[h]} for h in hosts if logs[h]]
+            if pcs:  # після перевірки ці файли можна прибрати з ПК учнів
+                save_history(load_history() + [{"id": secrets.token_hex(8), "time": time.strftime("%d.%m.%Y %H:%M"),
+                                                "place": place, "folder": str(base), "pcs": pcs}])
             self.q.put(("class", "collected", {"results": results, "names": names, "folder": str(base),
                                                    "erase": erase, "details": "\n".join(notes)}))
         threading.Thread(target=work, daemon=True).start()
@@ -4918,6 +5104,7 @@ class App(tk.Tk):
     def _collected(self, d):
         self.collecting = False
         self.w_btn.state(["!disabled"])
+        self._clean_button()
         good = {h: r for h, r in d["results"].items() if isinstance(r, tuple)}
         saved, bad = sum(r[0] for r in good.values()), sum(r[1] for r in good.values())
         empty = [d["names"][h] for h, r in good.items() if r[:2] == (0, 0)]
@@ -5263,6 +5450,10 @@ class App(tk.Tk):
             return
         if kind == "collected":
             return self._collected(d)
+        if kind == "cleaning":
+            return self._collect_say(t("clean_now", ok=d["ok"], n=d["n"]), C["muted"])
+        if kind == "cleaned":
+            return self._cleaned(d)
         host = d["host"]
         tile = self.tiles.get(host)
         if tile is None:

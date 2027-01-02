@@ -162,7 +162,11 @@ To make PCs appear here, install a [template](#classroom-template) with **Files 
 2. Choose where to take the files from: Desktop, Documents or another folder. “Only today's files” keeps those created or changed today by the student PC's clock.
 3. Click **Collect**. You get a folder named with the date and time, with a separate folder for each PC inside.
 
-By default the files stay on the student PCs. With “Move to Recycle Bin” the app removes only those you already have a copy of. Shortcuts and system files are not copied. The transfer is encrypted.
+By default the files stay on the student PCs. With “Move to Recycle Bin” the app removes only those you already have a copy of.
+
+To check the work first, keep it on the PCs, then click **Remove from students' PCs…** and choose the collection. Exactly the collected files go to the Recycle Bin; files changed since then stay. It works the next day too, and PCs that are off can be cleaned later.
+
+Shortcuts and system files are not copied. The transfer is encrypted.
 
 ### Turning PCs on over the network
 

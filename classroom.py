@@ -665,6 +665,8 @@ def to_trash(path):
 
 def erase_work(root, rel, size, digest):
     """Прибирає зібраний файл у Кошик, але лише якщо в учителя точно така сама копія."""
+    if not os.path.lexists(str(Path(root) / str(rel))):
+        raise ControlError("err_gone")
     base, path = _work_path(root, rel)
     if _is_link(str(Path(root) / str(rel))):
         raise ControlError("err_read")

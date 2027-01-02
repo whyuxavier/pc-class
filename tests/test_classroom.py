@@ -161,7 +161,7 @@ real_trash, c.to_trash = c.to_trash, lambda path: (trash.append(path.name), path
 sha = lambda data: hashlib.sha256(data).hexdigest()
 for rel, size, digest, error in (("рівно.bin", 5, sha(b"x"), "err_changed"),
                                  ("рівно.bin", c.COLLECT_CHUNK, sha(b"x"), "err_changed"),
-                                 ("../teacher.key", 1, sha(b"x"), "err_read"), ("нема.txt", 1, "", "err_read")):
+                                 ("../teacher.key", 1, sha(b"x"), "err_read"), ("нема.txt", 1, "", "err_gone")):
     try:
         c.erase_work(works, rel, size, digest)
         raise AssertionError(rel)

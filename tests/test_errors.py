@@ -19,7 +19,7 @@ import pc_class as app
 # усі ключі, які може повернути програма, мають переклад
 source = "".join((Path(app.__file__).with_name(n)).read_text(encoding="utf-8")
                  for n in ("errors.py", "classroom.py", "pc_class.py"))
-keys = set(re.findall(r'"((?:why|row|err|upd|net|warn|bat|collect)_[a-z_0-9]+)"', source))
+keys = set(re.findall(r'"((?:why|row|err|upd|net|warn|bat|collect|clean)_[a-z_0-9]+)"', source))
 keys -= {"net_job", "err_"}
 missing = sorted(k for k in keys if k not in app.STRINGS and not k.endswith("_"))
 assert not missing, missing
