@@ -34,7 +34,15 @@ jobs:
       - name: Test screens and commands
         timeout-minutes: 6
         run: |
+          python tests/test_errors.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_secure.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_internet.py
+          if ($LASTEXITCODE) { exit 1 }
           python tests/test_classroom.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_key.py
           if ($LASTEXITCODE) { exit 1 }
           python tests/test_menu.py
           if ($LASTEXITCODE) { exit 1 }
@@ -77,7 +85,15 @@ jobs:
       - name: Test screens and commands
         timeout-minutes: 6
         run: |
+          python tests/test_errors.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_secure.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_internet.py
+          if ($LASTEXITCODE) { exit 1 }
           python tests/test_classroom.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_key.py
           if ($LASTEXITCODE) { exit 1 }
           python tests/test_menu.py
           if ($LASTEXITCODE) { exit 1 }

@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import classroom
+import internet
 import monster
 import pc_class as app
 from PIL import Image
@@ -45,10 +46,12 @@ src.write_text("hello", encoding="utf-8")
 items = [{"rel": "Lesson/lesson.txt", "path": str(src), "size": 5, "mtime": time.time(), "std": None}]
 
 
-def send(code):
+def send(code, path=r"C:\Lesson in"):
+    """PIN — лише в папку прийому; None — учитель зі своїм ключем, у будь-яку папку."""
     states = []
-    app.deliver(["127.0.0.1"], code, items, 5, {"kind": "path", "path": r"C:\Lesson"},
-                lambda host, state, **kw: states.append((state, kw)), threading.Event())
+    app.deliver_class(["127.0.0.1"], None if code else classroom.teacher_key("teacher"), code, items, 5,
+                      {"kind": "path", "path": path},
+                      lambda host, state, **kw: states.append((state, kw)), threading.Event())
     return states[-1]
 
 
@@ -58,7 +61,10 @@ for _ in range(30):
         break
     time.sleep(1)
 print(result)
-assert result[0] == "ok" and Path(r"C:\Lesson\Lesson\lesson.txt").read_text() == "hello"
+assert result[0] == "ok" and Path(r"C:\Lesson in\Lesson\lesson.txt").read_text() == "hello"
+startup = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs\Startup")
+assert send("2468", startup)[0] == "error" and not Path(startup, "Lesson").exists()
+assert send("", r"C:\Lesson")[0] == "ok" and Path(r"C:\Lesson\Lesson\lesson.txt").read_text() == "hello"
 assert send("1234")[0] == "error"
 
 # керування: справжня встановлена програма, справжній екран
@@ -124,7 +130,31 @@ works = Path("works")
 result = app.collect_works("127.0.0.1", classroom.teacher_key("teacher"), {"kind": "path", "path": r"C:\Lesson"},
                            True, works, lambda n: None, threading.Event())
 print("collected", result, list(works.rglob("*")))
-assert result == (1, 0) and next(works.rglob("lesson*.txt")).read_text() == "hello"
+assert result == (1, 0, 0) and next(works.rglob("lesson*.txt")).read_text() == "hello"
+again = app.collect_works("127.0.0.1", classroom.teacher_key("teacher"), {"kind": "path", "path": r"C:\Lesson"},
+                          True, works / "again", lambda n: None, threading.Event(), erase=True)
+print("erased", again)
+assert again == (1, 0, 0) and not list(Path(r"C:\Lesson").rglob("lesson*.txt"))
+
+# інтернет: справжні налаштування проксі Windows змінюються й повертаються
+before = internet.read_state()
+remote.do("net", mode="sites", sites=["github.com"], seconds=120)
+assert wait("result")["error"] is None
+state = internet.read_state()
+print("proxy", before, state)
+assert state["server"].startswith("127.0.0.1:") and state["flags"] & internet.FLAG_PROXY
+
+
+def page(url):
+    return subprocess.run(["curl.exe", "-s", "-o", "NUL", "-w", "%{http_code} %{http_connect}", "-x", state["server"], url],
+                          capture_output=True, text=True).stdout.split()
+
+
+assert page("https://github.com")[1] == "200" and page("https://example.com")[1] == "403"
+remote.do("net", mode="on")
+assert wait("result")["error"] is None
+after = internet.read_state()
+assert after["server"] == before["server"] and after["flags"] & 3 == before["flags"] & 3, after
 remote.do("open", kind="app", value="no-such-program-42")
 assert wait("result")["error"] == "err_open"
 
@@ -190,6 +220,26 @@ assert send("2468")[0] == "ok", "у фоні файли приймаються"
 print("tray ok")
 
 
+# програму закрили через Диспетчер завдань: вона повертається, а вчитель бачить, що сталося
+def owner():
+    pid = ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(expect(False)), ctypes.byref(pid))
+    return pid.value
+
+
+events.clear()
+remote = classroom.Remote("127.0.0.1", classroom.teacher_key("teacher"), lambda kind, host, **d: events.append((kind, d)))
+remote.start()
+wait("state", lambda d: d["online"])
+time.sleep(5)  # сторож розпаковується
+first = owner()
+subprocess.run(["taskkill", "/F", "/PID", str(first)], check=True)
+print("killed", wait("state", lambda d: d.get("error") in ("row_lost", "row_killed"), 10))
+print("back", wait("note", lambda d: d["note"] == "note_closed", 60))
+assert owner() != first
+remote.close()
+
+
 # програма потрібної збірки: 32-бітна для старих Windows або звичайна
 data = Path(exe).read_bytes()[:4096]
 machine = int.from_bytes(data[int.from_bytes(data[60:64], "little") + 4:][:2], "little")
@@ -202,6 +252,28 @@ ip = app.local_ip()
 mac = classroom.own_mac(ip)
 print("mac", ip, mac)
 assert classroom.clean_macs([mac]) == [mac]
+
+# встановлення поверх програми, яка працює у фоні
+setup = Path("kit/PC-Class-Setup.exe").resolve()
+legacy = ["/LEGACY=1"] if "legacy" in sys.argv else []
+assert subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", *legacy], timeout=180).returncode == 0
+for _ in range(60):
+    try:
+        if send("2468")[0] == "ok":
+            break
+    except OSError:
+        pass
+    time.sleep(1)
+else:
+    raise AssertionError("після оновлення програма не запустилася")
+# файл програми не можна замінити (його тримає «антивірус»): код 7 або 8, попередня версія на місці
+kernel = ctypes.windll.kernel32
+kernel.CreateFileW.restype = ctypes.c_void_p
+held = kernel.CreateFileW(exe, 0x80000000, 1, None, 3, 0, None)  # читання без дозволу видаляти й перейменовувати
+code = subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", *legacy], timeout=300).returncode
+kernel.CloseHandle(ctypes.c_void_p(held))
+print("held", code)
+assert code in (7, 8) and Path(exe).exists()
 
 links = [p.name for p in Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs").glob("PC Class*")]
 assert links, "немає ярлика"

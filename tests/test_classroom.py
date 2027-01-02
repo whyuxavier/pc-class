@@ -141,7 +141,7 @@ for skip in ("Chrome.lnk", "desktop.ini", "~$текст.docx"):
 old = works / "старий.txt"
 old.write_bytes(b"old")
 os.utime(old, (1, 1))
-assert pull(desktop, False, folder / "all") == (4, 0)
+assert pull(desktop, False, folder / "all") == (4, 0, 0)
 assert (folder / "all" / "Проєкт" / "гра.sb3").read_bytes() == big and sum(sizes_got) == len(big) + c.COLLECT_CHUNK + 3
 assert (folder / "all" / "рівно.bin").stat().st_size == c.COLLECT_CHUNK
 assert not list((folder / "all").rglob("*.part")) and not (folder / "all" / "Chrome.lnk").exists()
@@ -153,6 +153,37 @@ for bad in ("../teacher.key", "Проєкт/../../teacher.key", str(folder / "te
         raise AssertionError(bad)
     except c.ControlError:
         pass
+
+# прибрати зібране: лише точну копію, у Кошик
+import hashlib
+trash = []
+real_trash, c.to_trash = c.to_trash, lambda path: (trash.append(path.name), path.unlink())
+sha = lambda data: hashlib.sha256(data).hexdigest()
+for rel, size, digest, error in (("рівно.bin", 5, sha(b"x"), "err_changed"),
+                                 ("рівно.bin", c.COLLECT_CHUNK, sha(b"x"), "err_changed"),
+                                 ("../teacher.key", 1, sha(b"x"), "err_read"), ("нема.txt", 1, "", "err_read")):
+    try:
+        c.erase_work(works, rel, size, digest)
+        raise AssertionError(rel)
+    except c.ControlError as e:
+        assert str(e) == error, (rel, e)
+assert not trash and (folder / "teacher.key").exists()
+
+
+def busy(path):
+    if path.name == "старий.txt":
+        raise c.ControlError("err_in_use")  # відкритий у програмі
+    trash.append(path.name)
+    path.unlink()
+
+
+c.to_trash = busy
+result = app.collect_works("127.0.0.1", key, desktop, False, folder / "moved", sizes_got.append, threading.Event(),
+                           PORT, erase=True)
+assert result == (4, 0, 1) and sorted(trash) == sorted(["гра.sb3", "рівно.bin", "порожній.txt"]), (result, trash)
+assert (folder / "moved" / "Проєкт" / "гра.sb3").read_bytes() == big
+assert not (works / "Проєкт").exists() and old.exists() and (works / "Chrome.lnk").exists() and works.is_dir()
+c.to_trash = real_trash
 
 # повідомлення й таймер
 remote.do("say", text="  Здаємо   роботи \n\n" + "я" * 500)
@@ -232,12 +263,33 @@ remote = again
 remote.close()  # вчитель зник: екран не лишається заблокованим
 wait(lambda: seen[-1] == ("lock", False), 15)
 
+# ПК попереджає, чому зникає; без попередження вчитель бачить, що зв'язок обірвався
+for why, error in (("exit", "row_exit"), ("off", "row_off"), ("update", "row_update"), ("", "row_killed")):
+    port = PORT + 20
+    pc = c.Agent(c.load_public(c.public_text(key)), lambda *a, **d: None, port, "127.0.0.1", version="9")
+    pc.start()
+    states = []
+    eye = c.Remote("127.0.0.1", key, lambda k, h, **d: k == "state" and states.append(d), port)
+    eye.start()
+    wait(lambda: eye.online)
+    if why:
+        pc.close(why)
+    else:
+        pc.close()
+        for channel in list(pc.channels):
+            channel.sock.shutdown(socket.SHUT_RDWR)
+        wait(lambda: states[-1].get("error") in ("row_lost", "row_killed"), 3)
+    wait(lambda: states[-1].get("error") == error, 12)
+    assert len(states[-1]["at"]) == 5, states
+    eye.close()
+    time.sleep(0.6)
+
 # чужий ключ
 other = []
 stranger = c.Remote("127.0.0.1", c.Ed25519PrivateKey.generate(), lambda k, h, **d: other.append((k, d)), PORT)
 stranger.start()
 wait(lambda: other)
-assert other[0] == ("state", {"online": False, "error": "row_denied"})
+assert other[0] == ("state", {"online": False, "error": "row_denied", "details": "", "at": ""})
 stranger.close()
 
 # чужий ПК пересилає сюди справжнє з'єднання вчителя: адреса в підписі не збігається

@@ -9,12 +9,14 @@ Classroom mode (classroom.py): screens of all PCs and simple commands.
 
 import ctypes
 import base64
+import hashlib
 import io
 import json
 import os
+import platform
 import queue
-import random
 import re
+import secrets
 import select
 import socket
 import stat
@@ -31,7 +33,10 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont, simpledialog
 
+import errors
+import internet
 import monster
+import watchdog
 
 try:
     import sv_ttk  # вигляд Windows 11
@@ -42,8 +47,12 @@ try:
     from PIL import Image, ImageTk
 except ImportError:  # без Pillow і cryptography працює лише передача файлів
     classroom = None
+try:
+    import secure
+except ImportError:  # без cryptography файли не передаються: незахищеного режиму немає
+    secure = None
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.2"
 LEGACY = sys.maxsize < 2 ** 32  # 32-бітна збірка для Windows 7, 8 і старих ПК
 NOTICE_SHOW = 5        # скільки секунд видно напис «Вчитель бачить екран»
 NOTICE_EVERY = 45 * 60  # як часто його повторювати
@@ -89,20 +98,27 @@ STRINGS = {
     "other_pc": ("Інший ПК", "Other PC"),
     "err_empty_path": ("Порожній шлях файлу", "Empty file path"),
     "err_bad_path": ("Недозволений шлях файлу", "Invalid file path"),
-    "err_conn_lost": ("З'єднання розірвано", "Connection lost"),
+    "err_conn_lost": ("З'єднання розірвано. Перевірте мережу й повторіть.",
+                      "The connection was lost. Check the network and try again."),
     "err_bad_data": ("Некоректні дані", "Invalid data"),
-    "err_no_reply": ("Немає відповіді", "No response"),
+    "err_no_reply": ("ПК не відповів. Перевірте, чи він увімкнений, і повторіть.",
+                     "The PC did not reply. Check that it is on and try again."),
     "err_rejected": ("Інший ПК відхилив підключення", "The other PC refused the connection"),
     "err_connect_single": ("Не вдалося підключитися. На іншому ПК має бути відкрито «Отримати».",
                            "Could not connect. Open “Receive” on the other PC."),
-    "err_connect": ("Не вдалося підключитися", "Could not connect"),
+    "err_connect": ("Не вдалося під'єднатися. Перевірте, чи ПК увімкнений і на ньому працює PC Class.",
+                    "Could not connect. Check that the PC is on and PC Class is running on it."),
     "err_place": ("Невідоме місце збереження", "Unknown destination"),
-    "err_bad_code": ("Невірний код", "Wrong code"),
-    "err_busy": ("Цей ПК уже отримує дані від іншого", "This PC is already receiving from another one"),
-    "err_no_access": ("Немає доступу до папки: {err}", "No access to the folder: {err}"),
+    "err_bad_code": ("Невірний код. Введіть той, що на екрані іншого ПК.",
+                     "Wrong code. Enter the one shown on the other PC."),
+    "err_busy": ("ПК уже отримує файли від іншого. Зачекайте й повторіть.",
+                 "The PC is already receiving files. Wait and try again."),
+    "err_no_access": ("Файли сюди не записуються. {err}",
+                      "Files cannot be saved here. {err}"),
     "err_not_sent_n": ("Не передано файлів: {n}", "Files not transferred: {n}"),
     "err_recv_cancelled": ("Отримання скасовано.", "Receiving cancelled."),
-    "err_interrupted": ("Передачу перервано: {err}", "Transfer interrupted: {err}"),
+    "err_interrupted": ("Передачу перервано. {err}",
+                        "The transfer was interrupted. {err}"),
     "st_transfer": ("Передача {n} файлів…", "Sending {n} files…"),
     "st_relaying": ("Пересилання на {n} ПК…", "Forwarding to {n} PCs…"),
     "st_relayed": ("Готово. Переслано на {ok} з {n} ПК.", "Done. Forwarded to {ok} of {n} PCs."),
@@ -196,9 +212,12 @@ STRINGS = {
     "collect_done": ("Зібрано файлів: {files}, з ПК: {n}.", "Files collected: {files}, from PCs: {n}."),
     "collect_empty": ("Немає файлів: {names}.", "No files: {names}."),
     "collect_bad": ("Не вдалося прочитати файлів: {n}.", "Files that could not be read: {n}."),
-    "err_no_folder": ("немає такої папки", "no such folder"),
-    "err_many_files": ("забагато файлів у папці", "too many files in the folder"),
-    "err_read": ("файл не читається", "cannot read the file"),
+    "err_no_folder": ("Немає такої папки. Перевірте шлях.",
+                      "There is no such folder. Check the path."),
+    "err_many_files": ("Забагато файлів у папці. Позначте «Лише сьогоднішні файли» або виберіть меншу папку.",
+                       "Too many files in the folder. Tick “Only today's files” or choose a smaller folder."),
+    "err_read": ("Файл не читається. Закрийте його на ПК учня й повторіть.",
+                 "The file cannot be read. Close it on the student's PC and try again."),
     "kit_wake": ("Підготувати ПК до ввімкнення через мережу", "Prepare the PCs to be turned on over the network"),
     "legacy": ("тестова збірка для старих Windows", "test build for older Windows"),
     "class_remove": ("Прибрати зі списку", "Remove from list"),
@@ -238,8 +257,8 @@ STRINGS = {
     "timer_left": ("Таймер {time}", "Timer {time}"),
     "timer_stop": ("Зупинити таймер", "Stop the timer"),
     "timer_over": ("Час вийшов", "Time is up"),
-    "err_old": ("оновіть програму на цьому ПК («Живлення» → «Оновити програму»)",
-                "update the app on this PC (Power → Update the app)"),
+    "err_old": ("На ПК стара версія PC Class. Оновіть її: «Живлення» → «Оновити програму».",
+                "This PC has an old version of PC Class. Update it: Power → Update the app."),
     "ask_restart": ("Перезавантажити вибрані ПК ({n})? Незбережена робота учнів втратиться.",
                     "Restart the selected PCs ({n})? Students' unsaved work will be lost."),
     "ask_shutdown": ("Вимкнути вибрані ПК ({n})? Незбережена робота учнів втратиться.",
@@ -248,11 +267,16 @@ STRINGS = {
     "open_prompt": ("Посилання або назва програми", "Link or program name"),
     "row_connecting": ("з'єднання…", "connecting…"),
     "row_online": ("на зв'язку", "online"),
-    "row_offline": ("немає зв'язку", "offline"),
-    "row_denied": ("ключ іншого вчителя", "another teacher's key"),
-    "err_screen": ("екран недоступний", "screen unavailable"),
-    "err_open": ("не вдалося відкрити", "could not open"),
-    "err_command": ("не вдалося виконати", "command failed"),
+    "row_offline": ("Немає зв'язку. Програма під'єднається сама, щойно ПК озветься.",
+                    "Offline. The app will reconnect as soon as the PC replies."),
+    "row_denied": ("ПК налаштовано під іншого вчителя. Запустіть на ньому install.bat зі своєї флешки.",
+                   "This PC is set up for another teacher. Run install.bat from your own USB drive on it."),
+    "err_screen": ("Екран недоступний. Можливо, на ПК відкрито вхід у Windows або запит дозволу.",
+                   "The screen is unavailable. The PC may be showing the sign-in screen or a permission prompt."),
+    "err_open": ("Не вдалося відкрити. Перевірте, чи ця програма є на ПК і чи правильна адреса.",
+                 "Could not open it. Check that the PC has this program and the address is right."),
+    "err_command": ("Команда не виконалася. Повторіть; якщо не допоможе, оновіть PC Class на цьому ПК.",
+                    "The command failed. Try again; if that does not help, update PC Class on this PC."),
     "watching": ("Вчитель бачить екран", "The teacher can see this screen"),
     "control": ("Учитель може бачити екран і керувати цим ПК", "The teacher can see the screen and control this PC"),
     "kit_mode": ("Що дозволити на учнівських ПК", "What to allow on students' PCs"),
@@ -282,8 +306,8 @@ STRINGS = {
     "sent_done": ("Готово: передано {n} файлів ({size}) за {time}.", "Done: {n} files ({size}) sent in {time}."),
     "skipped_n": (" Пропущено: {n}.", " Skipped: {n}."),
     "send_cancelled": ("Передачу скасовано.", "Transfer cancelled."),
-    "conn_broken": ("З'єднання перервано: {err}", "Connection interrupted: {err}"),
-    "error": ("Помилка: {err}", "Error: {err}"),
+    "conn_broken": ("Передачу перервано. {err}",
+                    "The transfer was interrupted. {err}"),
     "warn_pick_pc": ("Виберіть комп'ютер або введіть його IP-адресу.", "Choose a computer or enter its IP address."),
     "warn_code": ("Введіть 4-значний код з екрана іншого ПК.", "Enter the 4-digit code shown on the other PC."),
     "warn_pick_items": ("Виберіть хоча б одну папку або файл.", "Select at least one folder or file."),
@@ -293,8 +317,8 @@ STRINGS = {
     "tip_change_folder": ("Змінити папку", "Change folder"),
     "spread": ("Розкласти по стандартних папках цього ПК", "Put standard folders into this PC's own folders"),
     "waiting": ("Очікування…", "Waiting…"),
-    "port_busy": ("Не вдалося відкрити порт. Можливо, програма вже запущена.",
-                  "Could not open the port. The app may already be running."),
+    "port_busy": ("PC Class уже працює на цьому ПК. Закрийте іншу копію або перезавантажте ПК.",
+                  "PC Class is already running on this PC. Close the other copy or restart the PC."),
     "receiving": ("Отримання від {name}: {n} файлів, {size}…", "Receiving from {name}: {n} files, {size}…"),
     "recv_done": ("Готово: отримано {n} файлів ({size}) за {time}.", "Done: {n} files ({size}) received in {time}."),
     "dup_n": (" Уже були на цьому ПК: {n}.", " Already on this PC: {n}."),
@@ -351,11 +375,35 @@ STRINGS = {
     "kit_pick": ("Куди зберегти шаблон (наприклад, флешка)", "Where to save the template (e.g. a USB drive)"),
     "kit_download": ("Завантаження інсталятора… {pct}%", "Downloading the installer… {pct}%"),
     "kit_done": ("Готово. Запустіть install.bat на кожному ПК.", "Done. Run install.bat on every PC."),
-    "kit_no_setup": ("Шаблон створено, але інсталятор не завантажився. Покладіть у цю папку "
-                     "PC-Class-Setup.exe версії {v} або новішої.",
-                     "The template is ready, but the installer was not downloaded. Put PC-Class-Setup.exe "
-                     "version {v} or newer in this folder."),
-    "kit_failed": ("Не вдалося створити шаблон: {err}", "Could not create the template: {err}"),
+    # вікно, яке install.bat показує, якщо щось пішло не так (HELP_PS1)
+    "bat_code": ("Код для довідки", "Code for reference"),
+    "bat_title": ("PC Class: встановлення", "PC Class: installation"),
+    "bat_nosetup": ("Поруч з install.bat немає файлу PC-Class-Setup.exe.\n\nЗавантажте його зі сторінки програми на "
+                    "GitHub і покладіть у цю папку.",
+                    "PC-Class-Setup.exe is not next to install.bat.\n\nDownload it from the app page on GitHub and "
+                    "put it in this folder."),
+    "bat_busy": ("PC Class ще працює у фоні або її перевіряє антивірус.\n\nПерезавантажте цей ПК і запустіть "
+                 "install.bat ще раз. Якщо програма вже була встановлена, попередня версія лишилася на місці.",
+                 "PC Class is still running in the background, or an antivirus is checking it.\n\nRestart this PC and "
+                 "run install.bat again. If the app was already installed, the previous version is still in place."),
+    "bat_blocked": ("Захист Windows або антивірус заборонив запуск інсталятора. PC Class не має цифрового підпису, "
+                    "тому захист її не знає.\n\nДочекайтеся кінця перевірки антивірусом і запустіть install.bat ще раз. "
+                    "Якщо не допоможе, відкрийте на GitHub розділ «Windows або антивірус блокує програму».",
+                    "Windows protection or an antivirus blocked the installer. PC Class has no digital signature, so the "
+                    "protection does not know it.\n\nWait for the antivirus scan to finish and run install.bat again. "
+                    "If that does not help, see “Windows or an antivirus blocks the app” on GitHub."),
+    "bat_failed": ("PC Class не встановилася.\n\nПеревірте, чи вистачає місця на диску C, перезавантажте ПК і запустіть "
+                   "install.bat ще раз.",
+                   "PC Class was not installed.\n\nCheck the free space on drive C, restart the PC and run install.bat "
+                   "again."),
+    "bat_firewall": ("PC Class встановлено, але дозволу для мережі немає: у вікні Windows не натиснули «Так».\n\n"
+                     "Учитель може не побачити цей ПК. Запустіть install.bat ще раз і надайте дозвіл.",
+                     "PC Class is installed, but it has no network permission: Yes was not pressed in the Windows "
+                     "prompt.\n\nThe teacher may not see this PC. Run install.bat again and allow it."),
+    "kit_no_setup": ("Шаблон створено, але без інсталятора. {err} Або покладіть у цю папку PC-Class-Setup.exe версії {v} чи новішої.",
+                     "The template is ready, but without the installer. {err} Or put PC-Class-Setup.exe version {v} or newer in this folder."),
+    "kit_failed": ("Шаблон не створено. {err}",
+                   "The template was not created. {err}"),
     "autostart": ("Запускати прийом разом із Windows", "Start receiving with Windows"),
     "version": ("Версія {v}", "Version {v}"),
     "save": ("Зберегти", "Save"),
@@ -382,8 +430,174 @@ STRINGS = {
     "btn_update": ("Оновити", "Update"),
     "downloading": ("Завантаження оновлення… {pct}%", "Downloading the update… {pct}%"),
     "installing": ("Встановлення… Програма перезапуститься.", "Installing… The app will restart."),
-    "update_failed": ("Не вдалося оновити: {err}", "Update failed: {err}"),
-    "check_failed": ("Не вдалося перевірити оновлення.", "Could not check for updates."),
+    "update_failed": ("Оновлення не встановлено. {err}",
+                      "The update was not installed. {err}"),
+    "check_failed": ("Оновлення не перевірено. {err}",
+                     "Could not check for updates. {err}"),
+    # захист передачі (secure.py)
+    "err_pause": ("Забагато невірних PIN-кодів. Зачекайте хвилину й повторіть.",
+                  "Too many wrong PINs. Wait a minute and try again."),
+    "err_no_key": ("Цей ПК не знає вашого ключа. Введіть PIN або встановіть на ньому свій шаблон.",
+                   "This PC does not know your key. Enter the PIN or install your template on it."),
+    "err_need_code": ("Потрібен PIN. Цей ПК не знає вашого ключа, тож введіть його код.",
+                      "A PIN is needed. This PC does not know your key, so enter its code."),
+    "err_old_files": ("ПК не прийняв з'єднання. Найімовірніше, там стара версія PC Class: оновіть її.",
+                      "The PC did not accept the connection. It probably has an old version of PC Class: update it."),
+    "err_old_sender": ("На вашому ПК стара версія PC Class. Оновіть її, щоб надсилати файли.",
+                       "Your PC has an old version of PC Class. Update it to send files."),
+    "err_place_pin": ("За PIN файли сюди не приймаються. Виберіть Робочий стіл, Документи або папку прийому. "
+                      "В інші папки надсилає лише вчитель зі своїм ключем.",
+                      "Files are not accepted here with a PIN. Choose Desktop, Documents or the receiving folder. "
+                      "Only a teacher with the key can send to other folders."),
+    "err_no_crypto": ("Немає бібліотеки для захисту файлів. Установіть її командою: pip install cryptography",
+                      "The library that protects files is missing. Install it with: pip install cryptography"),
+    "log_pause": ("Забагато невірних кодів, пауза ({name})", "Too many wrong codes, paused ({name})"),
+    "kit_own_code": ("Введіть свій PIN-код: стандартний 1234 знають усі.",
+                     "Enter your own PIN: everyone knows the default 1234."),
+    # системні помилки (errors.py): перше речення — що сталося, далі — що зробити
+    "details": ("Подробиці", "Details"),
+    "copy": ("Скопіювати", "Copy"),
+    "why_missing": ("Файл або папку не знайдено. Перевірте, чи їх не перемістили й чи флешка вставлена.",
+                    "The file or folder was not found. Check that it was not moved and the USB drive is plugged in."),
+    "why_access": ("Windows не дозволяє доступ до цієї папки. Виберіть іншу, наприклад «Документи».",
+                   "Windows denies access to this folder. Choose another one, such as Documents."),
+    "why_in_use": ("Файл зайнятий іншою програмою. Закрийте програму, у якій він відкритий, і повторіть.",
+                   "The file is in use by another program. Close that program and try again."),
+    "why_readonly": ("Диск захищений від запису. Зніміть захист на флешці або виберіть інше місце.",
+                     "The drive is write-protected. Remove the protection or choose another place."),
+    "why_drive": ("Диск або флешка не відповідає. Вийміть і вставте флешку ще раз або візьміть іншу.",
+                  "The drive is not responding. Plug the USB drive in again or use another one."),
+    "why_disk": ("На диску не вистачає місця. Видаліть зайве або виберіть інший диск.",
+                 "The disk is full. Free some space or choose another disk."),
+    "why_long": ("Назва файлу або шлях задовгі. Скоротіть назви папок або виберіть папку ближче до диска C.",
+                 "The file name or path is too long. Shorten the folder names or choose a folder closer to drive C."),
+    "why_broken": ("Файл інсталятора пошкоджений. Завантажте його ще раз.",
+                   "The installer file is damaged. Download it again."),
+    "why_declined": ("Дозвіл адміністратора не надано. Повторіть і натисніть «Так» у вікні Windows.",
+                     "Administrator permission was not given. Try again and press Yes in the Windows prompt."),
+    "why_antivirus": ("Файл заблокував антивірус. Дочекайтеся кінця перевірки або додайте PC Class до винятків.",
+                      "The antivirus blocked the file. Wait for the scan to finish or add PC Class to its exceptions."),
+    "why_policy": ("Захист Windows заборонив запуск. На ПК увімкнено керування програмами: зверніться до того, "
+                   "хто його обслуговує.",
+                   "Windows protection blocked the program. App control is on: ask whoever maintains this PC."),
+    "why_port": ("PC Class уже працює на цьому ПК. Закрийте іншу копію, зокрема в іншому обліковому записі Windows, "
+                 "або перезавантажте ПК.",
+                 "PC Class is already running on this PC. Close the other copy, including one under another Windows "
+                 "account, or restart the PC."),
+    "why_network": ("ПК не під'єднаний до мережі. Перевірте кабель або Wi-Fi.",
+                    "The PC is not connected to a network. Check the cable or Wi-Fi."),
+    "why_refused": ("На іншому ПК не запущено PC Class. Відкрийте там програму й повторіть.",
+                    "PC Class is not running on the other PC. Open it there and try again."),
+    "why_timeout": ("Інший ПК не відповідає. Перевірте, чи він увімкнений і чи в тій самій мережі.",
+                    "The other PC is not responding. Check that it is on and in the same network."),
+    "why_lost": ("Зв'язок з іншим ПК обірвався. Перевірте мережу й повторіть.",
+                 "The connection to the other PC was lost. Check the network and try again."),
+    "why_internet": ("Немає зв'язку з інтернетом. Перевірте під'єднання й повторіть.",
+                     "No internet connection. Check it and try again."),
+    "why_github": ("GitHub зараз не віддає файл. Спробуйте за кілька хвилин.",
+                   "GitHub is not serving the file right now. Try again in a few minutes."),
+    "why_github_busy": ("GitHub тимчасово обмежив запити з вашої мережі. Спробуйте за годину.",
+                        "GitHub is limiting requests from your network. Try again in an hour."),
+    "why_clock": ("Безпечне з'єднання не встановлено. Перевірте дату й час на ПК. Якщо вони правильні, "
+                  "доступ обмежує мережа закладу.",
+                  "A secure connection could not be made. Check the date and time on the PC. If they are right, "
+                  "the school network is limiting access."),
+    "why_memory": ("ПК не вистачає пам'яті. Закрийте зайві програми й повторіть.",
+                   "The PC is out of memory. Close some programs and try again."),
+    "why_data": ("Отримано пошкоджені дані. Повторіть; якщо не допоможе, оновіть PC Class на обох ПК.",
+                 "The data received is damaged. Try again; if that fails, update PC Class on both PCs."),
+    "why_unknown": ("Сталася неочікувана помилка. Повторіть або перезапустіть PC Class.",
+                    "Something unexpected happened. Try again or restart PC Class."),
+    "why_update": ("Оновлення не встановилося. Попередня версія працює далі. Перезавантажте цей ПК і повторіть.",
+                   "The update was not installed. The previous version still works. Restart this PC and try again."),
+    "not_saved": ("Налаштування не збереглися. {err}", "The settings were not saved. {err}"),
+    "upd_loading": ("Оновлюється", "Updating"),
+    "upd_same": ("Найновіша версія", "Latest version"),
+    "upd_busy": ("ПК зайнятий передачею файлів. Повторіть оновлення пізніше.",
+                 "The PC is busy transferring files. Try the update later."),
+    "err_changed": ("Файл змінився під час збору. Зберіть роботи ще раз.",
+                    "The file changed while being collected. Collect the work again."),
+    "err_in_use": ("Файл відкритий у програмі. Закрийте її на ПК учня.",
+                   "The file is open in a program. Close it on the student's PC."),
+    "err_proxy": ("На цьому ПК уже налаштовано проксі. Обмежити інтернет через PC Class не можна.",
+                  "This PC already uses a proxy, so PC Class cannot limit its internet."),
+    "row_refused": ("PC Class не запущено. Відкрийте програму на цьому ПК.",
+                    "PC Class is not running. Open it on this PC."),
+    "row_timeout": ("ПК не відповідає. Перевірте, чи він увімкнений і в тій самій мережі. Якщо так, запустіть на "
+                    "ньому install.bat ще раз: він дозволить PC Class у брандмауері.",
+                    "The PC is not responding. Check that it is on and in the same network. If it is, run install.bat "
+                    "on it again: it allows PC Class in the firewall."),
+    "row_exit": ("З PC Class вийшли за PIN-кодом о {time}. Відкрийте програму на цьому ПК.",
+                 "PC Class was closed with the PIN at {time}. Open it on this PC."),
+    "row_off": ("ПК вимкнено", "The PC is off"),
+    "row_update": ("Оновлюється. ПК повернеться за хвилину-дві.", "Updating. The PC will be back in a minute or two."),
+    "row_lost": ("Зв'язок раптово зник о {time}. Перевірте цей ПК: програму могли закрити, або зник кабель чи живлення.",
+                 "The connection was suddenly lost at {time}. Check this PC: the app may have been closed, or the cable "
+                 "or power is off."),
+    "row_killed": ("PC Class закрили о {time}. ПК увімкнений, але програма не працює: запустіть її там.",
+                   "PC Class was closed at {time}. The PC is on, but the app is not running: start it there."),
+    "note_closed": ("PC Class закрили о {time}. Програма вже працює знову.",
+                    "PC Class was closed at {time}. It is already running again."),
+    # ключ учителя
+    "key_title": ("Ключ учителя", "Teacher's key"),
+    "key_hint": ("Для другого ноутбука або другого вчителя: ті самі ПК без нового шаблону.",
+                 "For a second laptop or a second teacher: the same PCs without a new template."),
+    "key_save": ("Зберегти у файл…", "Save to a file…"),
+    "key_load": ("Взяти з файлу…", "Load from a file…"),
+    "key_file": ("PC Class ключ", "PC Class key"),
+    "key_warn": ("Разом із ключем переносяться PIN і список ПК. Хто має цей файл, керує всім класом, тому не лишайте "
+                 "його учням.",
+                 "The PIN and the list of PCs move together with the key. Whoever has this file controls the class, so "
+                 "keep it away from students."),
+    "key_saved": ("Ключ збережено. Відкрийте цей файл на іншому ноутбуці: Налаштування → Ключ учителя → Взяти з файлу.",
+                  "The key is saved. Open this file on the other laptop: Settings → Teacher's key → Load from a file."),
+    "key_loaded": ("Готово. ПК кабінету під'єднаються самі.", "Done. The classroom PCs will connect by themselves."),
+    "key_bad": ("Це не файл ключа PC Class. Виберіть файл, збережений кнопкою «Зберегти у файл».",
+                "This is not a PC Class key file. Choose a file saved with “Save to a file”."),
+    "key_replace": ("На цьому ноутбуці вже є інший ключ. Після заміни ПК, налаштовані його шаблоном, не під'єднаються. "
+                    "Замінити?",
+                    "This laptop already has another key. After replacing it, PCs set up with its template will not "
+                    "connect. Replace it?"),
+    "row_network": ("Немає мережі. Перевірте кабель або Wi-Fi на своєму ПК.",
+                    "No network. Check the cable or Wi-Fi on your own PC."),
+    # обмеження інтернету
+    "class_net": ("Інтернет", "Internet"),
+    "net_limit": ("Обмежити інтернет…", "Limit the internet…"),
+    "net_back": ("Повернути інтернет", "Restore the internet"),
+    "net_title": ("Обмежити інтернет ({n})", "Limit the internet ({n})"),
+    "net_sites": ("Лише дозволені сайти", "Allowed sites only"),
+    "net_off": ("Вимкнути повністю", "Turn off completely"),
+    "net_list": ("Сайти, кожен з нового рядка", "Sites, one per line"),
+    "net_time": ("На скільки хвилин", "For how many minutes"),
+    "net_go": ("Обмежити", "Limit"),
+    "net_done": ("Інтернет обмежено до {time}, ПК: {n}.", "Internet limited until {time}, PCs: {n}."),
+    "net_restored": ("Інтернет повернуто, ПК: {n}.", "Internet restored, PCs: {n}."),
+    "net_naurok": ("На Урок", "Na Urok"),
+    "net_vseosvita": ("Всеосвіта", "Vseosvita"),
+    "net_forms": ("Google Форми", "Google Forms"),
+    "net_kahoot": ("Kahoot", "Kahoot"),
+    "warn_sites": ("Додайте хоча б один сайт, наприклад naurok.com.ua.", "Add at least one site, e.g. naurok.com.ua."),
+    "warn_site": ("Не схоже на адресу сайту: {site}", "This does not look like a site address: {site}"),
+    "warn_net_minutes": ("Вкажіть від 1 до 300 хвилин.", "Enter 1 to 300 minutes."),
+    "net_note_off": ("Учитель вимкнув інтернет до {time}", "The teacher turned the internet off until {time}"),
+    "net_note_sites": ("До {time} працюють лише дозволені сайти", "Only allowed sites work until {time}"),
+    "net_note_on": ("Інтернет знову працює", "The internet is back"),
+    # після збору робіт
+    "collect_after": ("Після збору", "Afterwards"),
+    "collect_keep": ("Залишити роботи на ПК", "Keep the work on the PCs"),
+    "collect_erase": ("Перемістити в Кошик", "Move to Recycle Bin"),
+    "ask_erase": ("Після збору файли з папки «{place}» перемістяться в Кошик на вибраних ПК ({n}). "
+                  "Файл прибирається лише тоді, коли його копія вже є у вас. Продовжити?",
+                  "After collecting, files from “{place}” will go to the Recycle Bin on the selected PCs ({n}). "
+                  "A file is removed only when you already have its copy. Continue?"),
+    "ask_erase_all": ("Увага: «Лише сьогоднішні файли» вимкнено, тож це стосується всіх файлів у папці.",
+                      "Note: “Only today's files” is off, so this applies to every file in the folder."),
+    "collect_erased": ("Зібрані файли переміщено в Кошик на ПК учнів.",
+                       "The collected files are in the Recycle Bin on the students' PCs."),
+    "collect_kept": ("Лишилося на ПК учнів: {n}. Ці файли відкриті в програмах, змінилися або на ПК стара версія "
+                     "PC Class.",
+                     "Still on the students' PCs: {n}. These files are open, have changed, or the PC has an old "
+                     "version of PC Class."),
     "icons_credit": ("Іконки: Lucide (ISC)", "Icons: Lucide (ISC)"),
     "tip_close": ("Закрити", "Close"),
 }
@@ -418,7 +632,11 @@ class Cancelled(Exception):
 
 
 class TransferError(Exception):
-    pass
+    """Текст уже зрозумілий користувачеві; details — технічний опис для «Подробиць»."""
+
+    def __init__(self, text, details=""):
+        super().__init__(text)
+        self.details = details
 
 
 # ---------------------------------------------------------------- утиліти
@@ -532,7 +750,7 @@ def safe_join(base, rel):
     if not parts:
         raise TransferError(t("err_empty_path"))
     target = Path(base).joinpath(*parts)
-    if not str(target.resolve()).startswith(str(Path(base).resolve())):
+    if Path(base).resolve() not in target.resolve().parents:
         raise TransferError(t("err_bad_path"))
     return target
 
@@ -684,9 +902,17 @@ def expand_hosts(text):
     return out
 
 
-def short_err(e):
-    text = str(e) or e.__class__.__name__
-    return text if len(text) <= 60 else text[:57] + "…"
+def problem(e, internet_only=False):
+    """Помилка → (що сталося і що зробити, технічні подробиці)."""
+    if isinstance(e, TransferError) or (classroom and isinstance(e, classroom.ControlError)) or (
+            secure and isinstance(e, secure.Refused)):
+        return t(str(e)), getattr(e, "details", "")
+    return t((errors.download_key if internet_only else errors.key)(e)), errors.details(e)
+
+
+def brief(text):
+    """Перше речення пояснення: для рядка списку чи маленького екрана."""
+    return re.split(r"(?<=[^.])\. ", text, maxsplit=1)[0].rstrip(".")
 
 
 def recv_msg_waiting(sock, cancel, idle_limit=300):
@@ -695,6 +921,8 @@ def recv_msg_waiting(sock, cancel, idle_limit=300):
     while True:
         if cancel.is_set():
             raise Cancelled
+        if sock.pending():
+            return recv_msg(sock)
         ready, _, _ = select.select([sock], [], [], 1.0)
         if ready:
             return recv_msg(sock)
@@ -703,19 +931,30 @@ def recv_msg_waiting(sock, cancel, idle_limit=300):
             raise TransferError(t("err_no_reply"))
 
 
-def _connect(host, hello, fail_text):
+def _connect(host, hello, fail_text, auth):
+    """auth: ("K", ключ учителя), ("P", PIN) або ("G", секрет запрошення) — див. secure.py."""
+    if secure is None:
+        raise TransferError(t("err_no_crypto"))
     ip, port = parse_host(host)
     try:
-        sock = socket.create_connection((ip, port), timeout=6)
-    except OSError:
-        raise TransferError(fail_text)
+        raw = socket.create_connection((ip, port), timeout=6)
+    except OSError as e:
+        key = errors.key(e)
+        raise TransferError(t(key) if key == "why_network" else fail_text, errors.details(e))
     try:
-        sock.settimeout(120)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+        raw.settimeout(20)
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+        try:
+            sock = secure.connect(raw, *auth)
+        except secure.Refused:
+            raise
+        except ConnectionError as e:  # старі версії не розуміють нового вітання й одразу кладуть слухавку
+            raise TransferError(t("err_old_files"), errors.details(e))
+        raw.settimeout(120)
         send_msg(sock, hello)
         reply = recv_msg(sock)
     except Exception:
-        sock.close()
+        raw.close()
         raise
     if not reply.get("ok"):
         sock.close()
@@ -772,9 +1011,19 @@ def _stream_items(sock, items, total, emit, cancel):
     return reply.get("files", 0), skipped, prog
 
 
-def send_files(host, code, items, total, emit, cancel):
-    hello = {"app": "pcmove", "v": 1, "code": code, "name": socket.gethostname()}
-    sock = _connect(host, hello, t("err_connect_single"))
+def send_files(host, code, items, total, emit, cancel, key=None):
+    """key — ключ учителя: з ним PIN не потрібен. Якщо ПК його не знає, діє PIN."""
+    hello = {"app": "pcmove", "v": 3, "name": socket.gethostname()}
+    sock = None
+    if key:
+        try:
+            sock = _connect(host, hello, t("err_connect_single"), ("K", key))
+        except secure.Refused:
+            pass
+    if not sock:
+        if not valid_code(code):
+            raise TransferError(t("err_need_code"))
+        sock = _connect(host, hello, t("err_connect_single"), ("P", code))
     with sock:
         files, skipped, prog = _stream_items(sock, items, total, emit, cancel)
         return files, skipped, time.time() - prog.start, total
@@ -786,10 +1035,10 @@ def send_files(host, code, items, total, emit, cancel):
 # виходить дерево, і Wi-Fi учителя використовується лише один раз.
 # Звіти про стан кожного ПК повертаються тим самим ланцюжком з'єднань до вчителя.
 
-def group_send(host, code, items, total, place, relay, report, cancel):
-    hello = {"app": "pcmove", "v": 2, "mode": "group", "code": code,
+def group_send(host, auth, items, total, place, relay, report, cancel):
+    hello = {"app": "pcmove", "v": 3, "mode": "group",
              "name": socket.gethostname(), "place": place, "relay": relay}
-    sock = _connect(host, hello, t("err_connect"))
+    sock = _connect(host, hello, t("err_connect"), auth)
     with sock:
         def emit(kind, **d):
             if kind == "progress":
@@ -807,8 +1056,8 @@ def group_send(host, code, items, total, place, relay, report, cancel):
                 report(r.get("host") or host, r.get("state"), **extra)
 
 
-def deliver(hosts, code, items, total, place, report, cancel):
-    """Доставляє файли на hosts через дерево пересилань; збійний ПК обходить."""
+def deliver(hosts, auth, items, total, place, report, cancel):
+    """Доставляє файли на hosts через дерево пересилань; збійний ПК обходить. auth — як у _connect."""
     pending = list(hosts)
     while pending:
         if cancel.is_set():
@@ -822,7 +1071,7 @@ def deliver(hosts, code, items, total, place, report, cancel):
             report(h, state, **kw)
 
         try:
-            group_send(head, code, items, total, place, rest, rep, cancel)
+            group_send(head, auth, items, total, place, rest, rep, cancel)
             for h in rest:
                 if h not in finished:
                     report(h, "error", msg="err_no_reply")
@@ -831,8 +1080,66 @@ def deliver(hosts, code, items, total, place, report, cancel):
             raise
         except Exception as e:
             if head not in finished:
-                rep(head, "error", msg=short_err(e))
+                text, more = problem(e)
+                rep(head, "error", msg=text, details=more)
             pending = [h for h in rest if h not in finished]
+
+
+def deliver_class(hosts, key, code, items, total, place, report, cancel):
+    """Розсилка вчителя. ПК, які знають його ключ, спершу отримують запрошення й далі пересилають файли
+    один одному за ним; решта приймає за PIN."""
+    secret, known, others, guard = secrets.token_bytes(32), [], [], threading.Lock()
+    hello = {"app": "pcmove", "v": 3, "mode": "invite", "secret": secret.hex(), "place": place}
+
+    def invite(host):
+        try:
+            _connect(host, hello, t("err_connect"), ("K", key)).close()
+            group = known
+        except secure.Refused:
+            group = others
+        except Exception as e:
+            text, more = problem(e)
+            return report(host, "error", msg=text, details=more)
+        with guard:
+            group.append(host)
+    if key and secure:
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(invite, hosts))
+    else:
+        others = list(hosts)
+    if others and not valid_code(code):
+        for host in others:
+            report(host, "error", msg=t("err_need_code"))
+        others = []
+    order = {h: n for n, h in enumerate(hosts)}
+    failed = []
+
+    def branch(group, auth):
+        try:
+            deliver(sorted(group, key=order.get), auth, items, total, place, report, cancel)
+        except Exception as e:
+            failed.append(e)
+    threads = [threading.Thread(target=branch, args=x, daemon=True)
+               for x in ((known, ("G", secret)), (others, ("P", code))) if x[0]]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    if failed:
+        raise failed[0]
+
+
+def check_place(base, allow):
+    """За PIN приймаємо лише у безпечні місця: інакше чужий файл міг би потрапити в автозапуск Windows."""
+    for root in (allow, known_folder("Desktop"), known_folder("Documents")):
+        try:  # Windows однаково розкриває короткі назви (USER~1) лише в тек, які вже існують
+            Path(root).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        root, place = Path(root).resolve(), Path(base).resolve()
+        if place == root or root in place.parents:
+            return
+    raise TransferError(t("err_place_pin"))
 
 
 def resolve_place(place):
@@ -847,9 +1154,10 @@ def resolve_place(place):
     raise TransferError(t("err_place"))
 
 
-def collect_works(host, key, place, today, folder, progress, cancel, port=None):
+def collect_works(host, key, place, today, folder, progress, cancel, port=None, erase=False):
     """Забирає файли з одного ПК окремим з'єднанням, тож екран і блокування працюють далі.
-    → (скільки збережено, скільки не прочиталося)."""
+    erase — після збору прибрати файл у Кошик на ПК учня: лише той, що вже цілий на диску вчителя.
+    → (скільки збережено, скільки не прочиталося, скільки не вдалося прибрати)."""
     with socket.create_connection((host, port or classroom.PORT), timeout=6) as sock:
         sock.settimeout(60)
         channel = classroom.open_as_teacher(sock, key)
@@ -865,13 +1173,13 @@ def collect_works(host, key, place, today, folder, progress, cancel, port=None):
             files = ask(cmd="list", today=today)[0]["files"]
         except classroom.ControlError as e:
             raise classroom.ControlError("err_old" if str(e) == "err_command" else str(e))
-        saved = bad = 0
+        saved = bad = kept = 0
         for rel, size, mtime in files:
             target = safe_join(folder, rel)
             target.parent.mkdir(parents=True, exist_ok=True)
             target = unique_path(target)
             tmp = target.with_name(target.name + ".part")
-            at, whole = 0, False
+            at, whole, digest = 0, False, hashlib.sha256()
             try:
                 with open(tmp, "wb") as f:
                     while True:
@@ -879,10 +1187,14 @@ def collect_works(host, key, place, today, folder, progress, cancel, port=None):
                             raise Cancelled
                         data = ask(cmd="read", path=rel, at=at)[1]
                         f.write(data)
+                        digest.update(data)
                         at += len(data)
                         progress(len(data))
                         if len(data) < classroom.COLLECT_CHUNK:
                             break
+                    if erase:  # копія має бути на диску, а не в пам'яті
+                        f.flush()
+                        os.fsync(f.fileno())
                 os.replace(tmp, target)
                 whole = True
                 os.utime(target, (time.time(), float(mtime)))
@@ -892,7 +1204,14 @@ def collect_works(host, key, place, today, folder, progress, cancel, port=None):
                 if not whole and tmp.exists():
                     tmp.unlink()
             saved += whole
-        return saved, bad
+            if erase and whole:
+                try:
+                    if target.stat().st_size != at:
+                        raise classroom.ControlError("err_changed")
+                    ask(cmd="erase", path=rel, size=at, sha256=digest.hexdigest())
+                except classroom.ControlError:
+                    kept += 1
+        return saved, bad, kept
 
 
 def _receive_stream(conn, total, emit, cancel, target_for):
@@ -951,17 +1270,7 @@ def _receive_stream(conn, total, emit, cancel, target_for):
     return count, bad, dup, saved, prog
 
 
-def receive_files(conn, code, get_dest, get_spread, emit, cancel):
-    conn.settimeout(120)
-    hello = recv_msg(conn)
-    if hello.get("app") != "pcmove":
-        return
-    if str(hello.get("code", "")).strip() != code:
-        send_msg(conn, {"ok": False, "error": "err_bad_code"})
-        emit("log", text=t("log_bad_code", name=clean_name(hello.get("name"))))
-        return
-    if hello.get("mode") == "group":
-        return _receive_group(conn, hello, code, emit, cancel)
+def receive_files(conn, hello, get_dest, get_spread, emit, cancel):
     send_msg(conn, {"ok": True})
     sender = clean_name(hello.get("name"))
     info = recv_msg(conn)
@@ -990,12 +1299,18 @@ def receive_files(conn, code, get_dest, get_spread, emit, cancel):
          seconds=time.time() - prog.start, total=total, base=str(base))
 
 
-def _receive_group(conn, hello, code, emit, cancel):
+def _receive_group(conn, hello, auth, place, allow, emit, cancel):
+    """allow — папка прийому, якщо відправник знає лише PIN; None, якщо це вчитель з ключем."""
     try:
-        base = resolve_place(hello.get("place"))
+        base = resolve_place(place)
+        if allow is not None:
+            check_place(base, allow)
         base.mkdir(parents=True, exist_ok=True)
-    except (TransferError, OSError) as e:
-        send_msg(conn, {"ok": False, "error": t("err_no_access", err=short_err(e))})
+    except TransferError as e:
+        send_msg(conn, {"ok": False, "error": str(e)})
+        return
+    except OSError as e:
+        send_msg(conn, {"ok": False, "error": t("err_no_access", err=problem(e)[0])})
         return
     send_msg(conn, {"ok": True})
     sender = clean_name(hello.get("name"))
@@ -1037,11 +1352,12 @@ def _receive_group(conn, hello, code, emit, cancel):
 
         def branch(group):
             try:
-                deliver(group, code, items, total2, hello.get("place"), report, cancel)
+                deliver(group, auth, items, total2, place, report, cancel)
             except Exception as e:
                 for h in group:
                     if h not in results:
-                        report(h, "error", msg=short_err(e))
+                        text, more = problem(e)
+                        report(h, "error", msg=text, details=more)
 
         half = (len(relay) + 1) // 2
         threads = [threading.Thread(target=branch, args=(g,), daemon=True)
@@ -1056,20 +1372,32 @@ def _receive_group(conn, hello, code, emit, cancel):
 
 
 class ReceiverServer:
-    def __init__(self, emit, get_dest, get_spread, code=None, port=TCP_PORT):
+    def __init__(self, emit, get_dest, get_spread, code=None, port=TCP_PORT, public=None):
         self.emit, self.get_dest, self.get_spread = emit, get_dest, get_spread
-        self.code = code or f"{random.randint(0, 9999):04d}"
+        self.code = code or f"{secrets.randbelow(10000):04d}"
         self.port = port
+        self.public = public   # відкритий ключ учителя: хто має закритий, надсилає без PIN і в будь-яку папку
         self.stop = threading.Event()
-        self.busy = False
+        self.turn = threading.Lock()
+        self.calls = threading.BoundedSemaphore(32)
+        self.guard = secure.Guard() if secure else None
+        self.invites = secure.Invites() if secure else None
         self.tcp = self.udp = None
+
+    @property
+    def busy(self):
+        return self.turn.locked()
 
     def start(self):
         self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if sys.platform != "win32":
             self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.tcp.bind(("", self.port))
-        self.tcp.listen(4)
+        try:
+            self.tcp.bind(("", self.port))
+        except OSError:
+            self.tcp.close()
+            raise
+        self.tcp.listen(16)
         self.tcp.settimeout(0.5)
         threading.Thread(target=self._accept_loop, daemon=True).start()
         try:
@@ -1088,27 +1416,77 @@ class ReceiverServer:
                 continue
             except OSError:
                 break
-            if self.busy:
-                try:
-                    recv_msg(conn)
-                    send_msg(conn, {"ok": False, "error": "err_busy"})
-                except Exception:
-                    pass
+            if self.calls.acquire(blocking=False):
+                threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            else:
                 conn.close()
-                continue
-            self.busy = True
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _greet(self, conn):
+        """Впізнає співрозмовника. → (з'єднання, спосіб, запрошення) або None, якщо приймати не можна."""
+        conn.settimeout(10)
+        try:
+            return secure.accept(conn, self.public, self.code, self.invites, self.guard)
+        except secure.OldVersion as e:  # програма до 2.3.2: пояснюємо її власною мовою протоколу
+            n = struct.unpack("!I", e.data)[0]
+            if n <= 1_000_000:
+                recv_exact(conn, n)
+                send_msg(conn, {"ok": False, "error": t("err_old_sender")})
+        except secure.Refused as e:
+            if str(e) in ("err_bad_code", "err_pause"):
+                self.emit("log", text=t("log_bad_code" if str(e) == "err_bad_code" else "log_pause",
+                                        name=conn.getpeername()[0]))
+        except (OSError, ValueError, TransferError):  # сторонній запит або обрив: учня це не стосується
+            pass
+        return None
 
     def _handle(self, conn):
         try:
             with conn:
-                receive_files(conn, self.code, self.get_dest, self.get_spread, self.emit, self.stop)
+                met = self._greet(conn)
+                if not met:
+                    return
+                sock, kind, invite = met
+                conn.settimeout(120)
+                hello = recv_msg(sock)
+                if hello.get("app") != "pcmove":
+                    return
+                if hello.get("mode") == "invite":
+                    return self._invite(sock, kind, hello)
+                if not self.turn.acquire(blocking=False):
+                    return send_msg(sock, {"ok": False, "error": "err_busy"})
+                try:
+                    self._receive(sock, kind, invite, hello)
+                finally:
+                    self.turn.release()
+        except Exception:
+            pass
+        finally:
+            self.calls.release()
+
+    def _invite(self, sock, kind, hello):
+        """Учитель попереджає про розсилку: далі файли з цим секретом можуть прийти й від іншого ПК."""
+        secret = bytes.fromhex(str(hello.get("secret", "")))
+        if kind != "K" or len(secret) != 32:
+            return send_msg(sock, {"ok": False, "error": "err_rejected"})
+        self.invites.add(secret, hello.get("place"))
+        send_msg(sock, {"ok": True})
+
+    def _receive(self, sock, kind, invite, hello):
+        try:
+            if hello.get("mode") == "group":
+                auth = ("G", invite["secret"]) if invite else ("P", self.code)
+                place = invite["place"] if invite else hello.get("place")
+                allow = None if kind in ("K", "G") else self.get_dest()
+                _receive_group(sock, hello, auth, place, allow, self.emit, self.stop)
+                if invite:
+                    self.invites.used(invite)
+            else:
+                receive_files(sock, hello, self.get_dest, self.get_spread, self.emit, self.stop)
         except Cancelled:
             self.emit("error", text=t("err_recv_cancelled"))
         except Exception as e:
-            self.emit("error", text=t("err_interrupted", err=short_err(e)))
-        finally:
-            self.busy = False
+            text, more = problem(e)
+            self.emit("error", text=t("err_interrupted", err=text), details=more)
 
     def _udp_loop(self):
         while not self.stop.is_set():
@@ -1207,11 +1585,19 @@ def parse_version(text):
     return tuple(nums + [0] * (3 - len(nums)))
 
 
+def open_url(req, timeout):
+    """Поки інтернет обмежено, програма звертається до GitHub напряму, повз власний проксі."""
+    import urllib.request
+    if internet.limited:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def fetch_latest_release():
     import urllib.request
     req = urllib.request.Request(LATEST_API, headers={"Accept": "application/vnd.github+json",
                                                       "User-Agent": "pc-transfer"})
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with open_url(req, 8) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     ver = parse_version(data.get("tag_name", ""))
     asset = next((a for a in data.get("assets", []) if str(a.get("name", "")).lower().endswith(".exe")), None)
@@ -1225,7 +1611,7 @@ def fetch_latest_release():
 def download_file(url, dest, progress, cancel=None):
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "pc-transfer"})
-    with urllib.request.urlopen(req, timeout=20) as resp, open(dest, "wb") as f:
+    with open_url(req, 20) as resp, open(dest, "wb") as f:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
         while True:
@@ -1238,6 +1624,8 @@ def download_file(url, dest, progress, cancel=None):
             done += len(chunk)
             if total:
                 progress(int(done * 100 / total))
+    if total and done != total:  # недокачаний інсталятор запускати не можна
+        raise ConnectionError(f"{done} of {total} bytes")
 
 
 def can_self_update():
@@ -1260,13 +1648,19 @@ def load_settings():
         return {}
 
 
+unsaved = []  # помилки збереження: вікно програми покаже їх користувачеві
+
+
 def save_settings(data):
+    """Спершу пише новий файл поруч, потім замінює старий: вимкнення ПК посеред запису не зітре PIN-код."""
     try:
         path = settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        unsaved.append(e)
 
 
 def valid_code(code):
@@ -1304,6 +1698,21 @@ def set_autostart(enabled):
                     winreg.DeleteValue(key, RUN_NAME)
                 except FileNotFoundError:
                     pass
+    except OSError as e:
+        unsaved.append(e)
+
+
+def restore_at_logon(on):
+    """Якщо ПК вимкнуть під час обмеження, Windows поверне інтернет під час входу, навіть без автозапуску програми."""
+    if not can_self_update():
+        return
+    import winreg
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY + "Once") as key:
+            if on:
+                winreg.SetValueEx(key, "PcClassInternet", 0, winreg.REG_SZ, f'"{sys.executable}" --restore-internet')
+            else:
+                winreg.DeleteValue(key, "PcClassInternet")
     except OSError:
         pass
 
@@ -1321,6 +1730,8 @@ KIT_MIN_VERSION = (2, 0, 0)  # старіші інсталятори не зна
 INSTALL_BAT = r"""@echo off
 setlocal
 title PC Class
+set "NOTE="
+set "TRY=1"
 set "SETUP=%~dp0PC-Class-Setup.exe"
 if not exist "%SETUP%" goto nosetup
 set "APP=%LOCALAPPDATA%\Programs\PcTransfer\pc-transfer.exe"
@@ -1345,18 +1756,39 @@ goto install
 powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ('/c netsh advfirewall firewall delete rule name=all program=\"' + $env:APP + '\" & netsh advfirewall firewall add rule name=\"' + $env:RULE + '\" dir=in action=allow program=\"' + $env:APP + '\" profile=any' + $(if ($env:WAKE) { ' & powershell -NoProfile -ExecutionPolicy Bypass -File \"' + $env:WAKE + '\"' }))" >nul 2>&1
 :install
 start "" /wait "%SETUP%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
-if errorlevel 1 goto failed
+set "CODE=%errorlevel%"
+if "%CODE%"=="0" goto done
+rem Often an antivirus is still checking the new file: one more try a little later
+if "%TRY%"=="2" goto failed
+set "TRY=2"
+echo Not installed yet, code %CODE%. Trying again in 20 seconds...
+ping -n 21 127.0.0.1 >nul
+goto install
+
+:done
+netsh advfirewall firewall show rule name="%RULE%" >nul 2>&1
+if errorlevel 1 call :explain firewall 0
 exit /b 0
 
 :nosetup
 echo PC-Class-Setup.exe was not found next to install.bat.
-pause
+call :explain nosetup 0
 exit /b 1
 
 :failed
-echo Installation failed.
-pause
+echo Installation failed, code %CODE%.
+set "NOTE=failed"
+rem 4-8: Setup could not replace the app file; the rest: Windows or an antivirus did not let Setup start
+for %%c in (4 5 7 8 32) do if "%CODE%"=="%%c" set "NOTE=busy"
+for %%c in (225 226 577 1260 4551) do if "%CODE%"=="%%c" set "NOTE=blocked"
+call :explain %NOTE% %CODE%
 exit /b 1
+
+:explain
+if not exist "%~dp0help.ps1" goto :eof
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0help.ps1" %1 %2
+if errorlevel 1 pause
+goto :eof
 """
 
 
@@ -1382,9 +1814,30 @@ exit 0
 """
 
 
-def make_template(code, place, autostart, locked, teacher_pub=""):
+# Пояснення замість кодів: install.bat записаний латиницею, а це вікно — мовою вчителя.
+HELP_PS1 = r"""param([string]$Why, [string]$Code)
+$text = @{
+%s
+}
+Add-Type -AssemblyName System.Windows.Forms
+$message = $text[$Why]
+if ($Code -ne '0') { $message += "`n`n" + $text['details'] + ': ' + $Code }
+[void][System.Windows.Forms.MessageBox]::Show($message, $text['title'], 'OK', 'Warning')
+exit 0
+"""
+
+
+def help_script():
+    texts = {k: t("bat_" + k) for k in ("title", "nosetup", "busy", "blocked", "failed", "firewall")}
+    texts["details"] = t("bat_code")
+    quote = lambda v: "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", v) + "'"  # апострофи в PowerShell подвоюються
+    return HELP_PS1 % "\n".join(f"  {k} = {quote(v)}" for k, v in texts.items())
+
+
+def make_template(code, place, autostart, locked, teacher_pub="", files_pub=""):
+    """teacher_pub дозволяє керування, files_pub — лише приймати від учителя файли без PIN."""
     return {"app": "pc-transfer", "template": 1, "group_code": code, "recv_place": place,
-            "autostart": bool(autostart), "locked": bool(locked), "lang": LANG, "teacher_pub": teacher_pub}
+            "autostart": bool(autostart), "locked": bool(locked), "lang": LANG, "teacher_pub": teacher_pub, "files_pub": files_pub or teacher_pub}
 
 
 def write_kit(folder, template, wake=False):
@@ -1392,6 +1845,7 @@ def write_kit(folder, template, wake=False):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / KIT_TEMPLATE).write_text(json.dumps(template, ensure_ascii=False, indent=2), encoding="utf-8")
     (folder / "install.bat").write_bytes(INSTALL_BAT.replace("\n", "\r\n").encode("ascii"))
+    (folder / "help.ps1").write_bytes(b"\xef\xbb\xbf" + help_script().replace("\n", "\r\n").encode("utf-8"))
     script = folder / "wake.ps1"
     if wake:
         script.write_bytes(WAKE_PS1.replace("\n", "\r\n").encode("ascii"))
@@ -1400,7 +1854,7 @@ def write_kit(folder, template, wake=False):
 
 
 def fetch_kit_setup(folder, progress):
-    """Завантажує інсталятор у папку шаблону. → чи є там придатний інсталятор."""
+    """Завантажує інсталятор у папку шаблону. → чи придатний він. Помилки пояснює problem()."""
     target = Path(folder) / KIT_SETUP
     tmp = target.with_name(KIT_SETUP + ".part")
     try:
@@ -1411,8 +1865,11 @@ def fetch_kit_setup(folder, progress):
         os.replace(tmp, target)
         return True
     except Exception:
-        tmp.unlink(missing_ok=True)
-        return False
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:  # флешку вже вийняли
+            pass
+        raise
 
 
 def apply_template():
@@ -1432,6 +1889,8 @@ def apply_template():
         pub = data.get("teacher_pub") or ""
         settings["teacher_pub"] = pub if classroom and classroom.load_public(pub) else ""
         settings["control"] = bool(settings["teacher_pub"])
+        pub = data.get("files_pub") or ""
+        settings["files_pub"] = pub if classroom and classroom.load_public(pub) else ""
         if data.get("lang") in LANGS:
             settings["lang"] = data["lang"]
         try:
@@ -1474,9 +1933,10 @@ def run_setup_detached(args):
         return subprocess.Popen(args, close_fds=True)
     flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     try:
-        return subprocess.Popen(args, close_fds=True, creationflags=flags | 0x01000000)  # CREATE_BREAKAWAY_FROM_JOB
+        return subprocess.Popen(args, close_fds=True, env=watchdog.clean_env(),
+                                creationflags=flags | 0x01000000)  # CREATE_BREAKAWAY_FROM_JOB
     except OSError:
-        return subprocess.Popen(args, close_fds=True, creationflags=flags)
+        return subprocess.Popen(args, close_fds=True, env=watchdog.clean_env(), creationflags=flags)
 
 
 class Tray:
@@ -1761,6 +2221,13 @@ ICON_MASKS = {
         30: "eNpjYKAI6BeVYwFFumDJtn//sYJ/rUBJ//84gQ8Dw6r/b1Sw2af67v8KBob9/w9gd86B//tBsvuxy+4flR30suf/74LKckRipKsV//83Q2SVbmNLOE9EwLJKD7HIfV4lD7b8BlCyjQW75ftACptxpfU2fJIM7C07ksnMRAAGSeJ8",
         40: "eNpjYBg4oNe2chVOsLJFB6KKsf3ff7zgbwtYXcl/giAfqIz74///Xzfgtnfjt///33MyMDgD1dvjc70LUIEDA0MokMLrS0agglAGhjBC6hiACsJG1Y2qG2HqOIEKggir4+gGKtCFq1Na8BJ3Pr/AAFNn+xFPcfDNDKbO9jMeZRdAysDqwMrmh2IFwboQd4LUgZS1ESj8giGGE1LGoPyXKGXA8u/P/7/1xBS7Cn5K1CvDASMilUA=",
     },
+    "globe": {
+        16: "eNpjYAABjZRkDQYYYMm69x8I7mawgLmC+35MOHv1xsmJP/YIgmT3Pdbz/2di8c9L//EeoIqs73oMu7YwMGzfxmDwI52B4d4EBt7fEQwMsT+5GCbdYdD8b8pg9V+BgUHlvxmD2X/1xP/rVh39v3rVqjX/j6xa9z8hAZm//n+8BlC95X9FBgZVIMPivzrD3YkMPL+iGBjifnAyTL7NwJD5Q59hx1YGhp1bGAx/pgHds+exvu8/M+t/HoaPdzEDHSiw5+ekM9dvnpz8c5cAxD8Zd0D+uZ3GDPeienKyGoQFABVyZbM=",
+        20: "eNptkDlOw2AQhV9jAzYUIEEZp3SuAoYWIUSbBUIiG+6BBEJQwAXYLxEHgbuYC4B3R9h15F+DJ5gIJKYaPb03ywd8l6zrMn6Xag0FkRhaykzaCugzJUoy8o1KOhRxs08nZ7TfTkR3Km0Kt7YQvSuLfjCnuYKdahDXsEc94Ih2oCW+wl0TeJosA6vFLdAiE3jOJGA84CkvcXlTbkMWd8AaXbB2RaX7XkgNihzHpcApK6SR40TU+EfTq+wlZ685+1BIsLPyz7HN2mvEO8p1FrWBx8lK6S5ugA7fovqJhl3qA8e0jXrqMQdDuNp8+KEuhZ5cfxMb04e7Imn16PSc2p1UHFRgDJ9yZpWTtz4DqJg2Mx2Yyh/Ukq5LP/0XYQadeA==",
+        25: "eNqFUm0rg2EUvoZ8V8r4IPILxpi0JB+Jr2rGD6D8BnuxJlLCxuKLl7YkL0VtpbbHyz+Q5rvZRrbk0TTtvtzP45lZqZ0PV9d9Tuc659znADXM6lWypYzisVa77bcs281AxV3nE3w/yvOZuWOVwltX9kcogi2bvGu657p5SzBsRHwsTKDri3YMsdgBR4GeH30hJoAVXkge4xLgEKJfC9wyANRnOSL5GFNSJsQryXuptgA25hrko/GN3UCrquECD6Rnjqe67jlnJUboAhROShqk22hkTeIUE0Cau36//4FRv2YxJiXuMQWU+J+VgCcjI/YnY1/LUOiUqgFjqJ8a04wDbob1rs70wAVnJB5yHuihagb6mDfmsABtHxrimlvyI9MclXycj3LyHSpa9oAQDmCZUckvuQg4KWy6rocFBzqLHMQwi+1wfmoV9H2EKULmDd43J7natk3um8qb8giqJzm+8PX4g2LeVFlu/9XvzIqt+hy63YlMKRN3WWqdE74BbzT3OQ==",
+        30: "eNqNk79PU1EUx08tA6lDEY2tizG6aWKIJi7SUhOMxj/BSNhMHDRijEnxlcaRBLWAi9CoiS7CKNDWX9HEXUsdVAztaguiLYNQ2o/nvtsGUDGc4X7zPd/37v3ec84V2V54I/EHhUIyFvb+re27t0AjSqPBzVpLfFnTNRpLJbbx/7aMpmaiq3yaYyWaUpLyr4sf4UNI3rHacbzKG+nKQq6taWcKJnxyDgZF7sAZaX0MmRarDsBTj8hrlvT79p+8EPFMQMwVg8u894kcqjNk6F3qB0R8WSoBQ0chpHADDht6FPoUumDEnFpixmSf89keNM+0gTRFvVYEzivxLJG06kMWDPS4Ww6wZswH4bJV+2CPQvsajkiSUrfGJYh3u3ELLhpcZEwkz5aR/686LzLO4lY733dd7bKurlhX1xquasaVXvuCSX5v3ugRJQO9cNKtRsqwDHNWzTNl+TevrWRY4TocMdkOuKpwCoYNDVTIahcO1rltaILafpGdOcpuF8TR9moHX/JD7e0uk9G6TsJNe9COZzDpk7OYFibgtLQ+gXRztPw5nZywvKV67ESVVxKZhdn1wfKbQUv3r/DlK7+iZgSn/Rsn3aloqk5jKff/MfGB4WKzvMXE3n+8lJAzXiiMOZ3ebT4t+Q3eH2XJ",
+        40: "eNqdVW9r0lEUvk7XF/DvGjWdZi9iEBQNGwtStlz0JtYHGEjB1p83RczSZWsj+gJBBCOKIVqr2ZabBK0cUfQpooJ00Vyvcuo8Pedef6JTt9h98bvPee7zO57fuecchdjbanf7gkHfIcOOImd4dZPk2kyHulupTqXKVLPKy/3NVPufU8OKdTTI/L/4IL+QJdraIsosygDWBrfJLpbA/g4ZH2ALR/CYNk6sYysG6mUc2axZuODlo17/GZ7twhLlKGuFfngrXgJ4hv2IED2wn8AcZX6gKutEbMXzAPYi0UNmHhMVDmAfhjBr03T8pexN3K8cyxemGIzhKKrljWNj0PYDqai++k3HIIbDPsWl8KVmBifBnVHcWcBeBtYc0ZKkHPjWkESTROuVi923QTQhEZJUllcYRhKMkloheqHFPE/0VgITUnWLQZpoXjI6+Liu6W4iGIUWiN5zIUE/JokOxFRNlh+GRaIrRH8RzWEtYtEL5NR0bhjHJfIo2octEee1CvQyXlmvYKQlSgCdloHsvm78v27X332tftfd+juOCe2WQBvyRJclYavNyxAMeZniGu7BoPKcUGfN87yo8ixC6EJ1b++I5jQdspGSwFwgCspaQx2EJXWXKNdeqYM/NWTZIdEyysSiZX5I6c4BnpBBI5ik4vq1mm37ThRX3BzRV51W655KLFyzowym0SddDLrRF/cqRaBqXY6CNaLSMMBBtMUjZmbQKJ3YL0CfsVYbbhDnJfb4FA57hDiK4xmYV7kvvTUNHOA+j1mFE0n/pDd8Qcl1CRvHVh6pGwgBeKTcHRMipMgUHpOmyAbPjZFtA2YgK8deMqPm0M9kge2Mr2Fg2aKN5TRrbTYB+5bq5+QbT6uJ6rj9Ia9E+ZWgfccRbXB5x8e9Lv0e/wbEP5Q5fMI=",
+    },
 }
 
 _icon_cache = {}
@@ -2009,11 +2476,17 @@ class HostList(tk.Frame):
         ttk.Label(row, text=host, style="Muted.TLabel", width=17).pack(side="left")
         status = ttk.Label(row, text="", style="Muted.TLabel")
         status.pack(side="left", padx=(6, 0))
+        status.full = ("", "")
+        Tip(status, lambda: status.full[0], needed=lambda: bool(status.full[0]))
+        status.bind("<Button-1>", lambda e: status.full[0] and self._root().show_details(*status.full), add="+")
         self.rows[host] = {"frame": row, "var": var, "name": name_lbl, "status": status}
 
-    def set_status(self, host, text, color=None):
+    def set_status(self, host, text, color=None, details=""):
+        """Довге пояснення скорочується до першого речення; решта — у підказці й за клацом."""
         if host in self.rows:
-            self.rows[host]["status"].config(text=text, foreground=color or C["muted"])
+            label, short = self.rows[host]["status"], brief(text)
+            label.full = (text, details) if short != text.rstrip(".") or details else ("", "")
+            label.config(text=short, foreground=color or C["muted"], cursor="hand2" if label.full[0] else "")
 
     def checked(self):
         return [h for h, r in self.rows.items() if r["var"].get()]
@@ -2057,7 +2530,8 @@ class Tip:
         self.job, b = None, self.button
         win = self.win = tk.Toplevel(b)
         win.wm_overrideredirect(True)
-        tk.Label(win, text=self.text(), bg=C["text"], fg=C["card"], font=(FONT, 9), padx=px(8), pady=px(4)).pack()
+        tk.Label(win, text=self.text(), bg=C["text"], fg=C["card"], font=(FONT, 9), padx=px(8), pady=px(4),
+                 wraplength=px(380), justify="left").pack()
         win.update_idletasks()
         x = b.winfo_rootx() + b.winfo_width() // 2 - win.winfo_reqwidth() // 2
         x = max(0, min(x, b.winfo_screenwidth() - win.winfo_reqwidth()))
@@ -2078,9 +2552,12 @@ class ScreenTile(tk.Frame):
     def __init__(self, parent, host, name, alias, on_select, on_open, on_menu, on_drag):
         super().__init__(parent, bg=C["card"], highlightthickness=2, highlightbackground=C["border"], cursor="hand2")
         self.host, self.name, self.alias, self.on_select, self.on_drag = host, name, alias, on_select, on_drag
-        self.selected = self.online = self.locked = self.showing = self.target = False
+        self.selected = self.online = self.locked = self.showing = self.limited = self.target = False
         self.mac = ""  # для ввімкнення через мережу
         self.photo, self.size, self.note = None, (0, 0), "row_connecting"
+        self.details = ""
+        self.at = ""   # о котрій це сталося
+        self.problem = self.about = ""  # помилка останньої команди; що ПК повідомив про себе сам
         self.press, self.dragging = None, False
         self.cv = tk.Canvas(self, bg=C["trough"], highlightthickness=0, bd=0)
         self.cv.place(x=px(4), y=px(4))
@@ -2154,8 +2631,17 @@ class ScreenTile(tk.Frame):
             self._border()
             self.on_select()
 
-    def set_state(self, online, note="", name=""):
-        self.online, self.note = online, note
+    @property
+    def reason(self):
+        """Повне пояснення для рядка внизу: ключ тексту або нічого."""
+        return self.problem or self.about or self.note
+
+    def say(self, key):
+        return t(key, time=self.at)
+
+    def set_state(self, online, note="", name="", details="", at=""):
+        self.online, self.note, self.details, self.at = online, note, details, at
+        self.problem = self.about = ""
         if name:
             self.name = name
             self.name_lbl.config(text=self.title)
@@ -2163,8 +2649,16 @@ class ScreenTile(tk.Frame):
             self.photo = None
         self._draw()
 
-    def set_note(self, note):
-        self.note = note
+    def set_note(self, note, details=""):
+        self.note, self.details = note, details
+        self._draw()
+
+    def set_problem(self, key, details=""):
+        self.problem, self.details = key, details
+        self._draw()
+
+    def set_about(self, key, at=""):
+        self.about, self.at = key if key in STRINGS else "", at
         self._draw()
 
     def set_image(self, image):
@@ -2178,11 +2672,18 @@ class ScreenTile(tk.Frame):
         if self.photo:
             self.cv.create_image(w / 2, h / 2, image=self.photo)
         elif w:
-            self.cv.create_text(w / 2, h / 2, text=t(self.note) if self.note else "…", fill=C["muted"],
+            self.cv.create_text(w / 2, h / 2, text=brief(self.say(self.note)) if self.note else "…", fill=C["muted"],
                                 font=(FONT, 9), width=w - 8, justify="center")
-        icon = "lock" if self.locked else "screen" if self.showing else ""
+        strip = self.problem or self.about
+        if self.photo and strip and w > px(60):  # смужка з причиною внизу екрана
+            line = self.cv.create_text(w / 2, h - px(4), text=brief(self.say(strip)), fill="#ffffff", font=(FONT, 9),
+                                       width=w - px(12), justify="center", anchor="s")
+            box = self.cv.create_rectangle(0, self.cv.bbox(line)[1] - px(3), w, h, outline="",
+                                           fill="#3b3b3b" if strip.startswith("upd_") else "#c42b1c")
+            self.cv.tag_lower(box, line)
+        icon = "lock" if self.locked else "screen" if self.showing else "globe" if self.limited else ""
         self.note_lbl.config(image=icon_image(icon, C["accent"], 16) if icon else "",
-                             text=t(self.note) if self.photo and self.note else "", compound="right", fg=C["err"])
+                             text=brief(self.say(self.note)) if self.photo and self.note else "", compound="right", fg=C["err"])
 
 
 def clock_text(seconds):
@@ -2232,7 +2733,7 @@ def fit_photo(image, width, height):
 # ---------------------------------------------------------------- інтерфейс
 
 class App(tk.Tk):
-    def __init__(self, start=None, minimized=False):
+    def __init__(self, start=None, minimized=False, note="", at=""):
         super().__init__()
         global LANG, SCALE
         SCALE = max(1.0, min(3.0, self.winfo_fpixels("1i") / 96))
@@ -2261,7 +2762,8 @@ class App(tk.Tk):
         self.shell = self.container = None
         self.current = None
         self.file_tab = "group" if classroom and not self._is_student() else "send"
-        self.agent = None
+        self.agent, self.agent_job, self.agent_note, self.agent_note_at = None, None, note, at
+        self.watchdog, self.watchdog_time = None, 0.0
         self.remotes = {}
         self.shots = {}
         self.finding, self.find_next, self.find_count, self.find_job = False, False, 0, None
@@ -2272,6 +2774,8 @@ class App(tk.Tk):
         self.show_win = self.say_win = self.timer_win = None            # учень
         self.collecting, self.collect_cancel = False, threading.Event()
         self.tray, self.quitting = None, False
+        self.net_job, self.net_win, self.net_text = None, None, ""
+        self.agent_warned = self.quiet_update = self.save_warned = False
         self._build(start)
         self._start_agent()
         for event in ("<Map>", "<Unmap>"):  # згорнуте вікно не запитує екрани
@@ -2282,6 +2786,37 @@ class App(tk.Tk):
         self.after(80, self._poll)
         self.after(2500, self._auto_check_updates)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ---------- помилки
+    def show_details(self, text, details=""):
+        """Пояснення повністю і технічний опис, який можна скопіювати й надіслати."""
+        win, body = self._dialog(t("details"))
+        ttk.Label(body, text=text, style="Card.TLabel", wraplength=px(420), justify="left",
+                  font=(FONT, 11)).pack(anchor="w")
+        report = f"PC Class {APP_VERSION}, {platform.platform()}\n{text}\n{details}".strip()
+        if details:
+            tk.Label(body, text=details, bg=C["log"], fg=C["muted"], font=(FONT, 9), wraplength=px(400),
+                     justify="left", anchor="w", padx=px(10), pady=px(8)).pack(fill="x", pady=(px(14), 0))
+        row = tk.Frame(body, bg=C["card"])
+        row.pack(fill="x", pady=(px(18), 0))
+        ttk.Button(row, text=t("tip_close"), style="Accent.TButton", command=win.destroy).pack(side="right")
+
+        def copy():
+            self.clipboard_clear()
+            self.clipboard_append(report)
+        ttk.Button(row, text=t("copy"), command=copy).pack(side="right", padx=(0, px(8)))
+        win.focus_set()
+
+    def _fail(self, label, text, details="", color=None):
+        """Показує помилку в рядку стану. Якщо є технічний опис, рядок відкриває «Подробиці»."""
+        shown = f"{text}  {t('details')}…" if details else text
+        label.failure = (shown, text, details)
+        current = lambda: label.failure[2] and label.cget("text") == label.failure[0]
+        if not getattr(label, "can_open", False):
+            label.can_open = True
+            label.bind("<Button-1>", lambda e: current() and self.show_details(*label.failure[1:]), add="+")
+            label.bind("<Enter>", lambda e: label.config(cursor="hand2" if current() else ""), add="+")
+        label.config(text=shown, foreground=color or C["err"])
 
     # ---------- побудова й оформлення
     def _dark(self):
@@ -2751,7 +3286,8 @@ class App(tk.Tk):
         elif name == "guide":
             self._guide_fill()
         elif name == "kit":
-            self.kit_code.set(group_code(self.settings) or DEFAULT_CODE)
+            code = group_code(self.settings)
+            self.kit_code.set(code if code and code != DEFAULT_CODE else "")
         self._class_views()
 
     def _go(self, name):
@@ -2786,8 +3322,7 @@ class App(tk.Tk):
             except Exception:  # без значка вікно не можна було б повернути
                 self.iconify()
                 return
-        if self.watched:
-            self.tray.title(t("watching"))
+        self._tray_title()
         self.withdraw()
         if hint and not self.settings.get("tray_hint_shown"):
             self.settings["tray_hint_shown"] = True
@@ -2820,8 +3355,9 @@ class App(tk.Tk):
         self._stop_server()
         if self.presenter:
             self.presenter.close()
+        self._guard(False)
         if self.agent:
-            self.agent.close()
+            self.agent.close("exit")
         for remote in self.remotes.values():
             remote.close()
         self.destroy()
@@ -2847,6 +3383,15 @@ class App(tk.Tk):
             return self.found[text]
         return text.split("—")[-1].strip()
 
+    def _files_key(self):
+        """Ключ учителя, якщо він тут уже є. Сам він створюється лише в «Кабінеті» або шаблоні."""
+        if classroom is None or self._is_student() or not (settings_path().parent / "teacher.key").exists():
+            return None
+        try:
+            return self._teacher_key()
+        except (OSError, ValueError):
+            return None
+
     def _start_send(self):
         if self.sending:
             self.send_cancel.set()
@@ -2856,7 +3401,8 @@ class App(tk.Tk):
         if not ip:
             messagebox.showwarning(t("app_name"), t("warn_pick_pc"))
             return
-        if not valid_code(code):
+        key = self._files_key()
+        if not valid_code(code) and (code or not key):
             messagebox.showwarning(t("app_name"), t("warn_code"))
             return
         sources = [(t("std_" + key), known_folder(key), key) for key, *_ in STANDARD if self.std_vars[key].get()]
@@ -2871,16 +3417,16 @@ class App(tk.Tk):
         self.send_btn.config(text=t("btn_cancel"), style="TButton")
         self.find_btn.state(["disabled"])
         threading.Thread(target=self._send_worker,
-                         args=(ip, code, sources, files, self.programs_var.get(), self.send_cancel), daemon=True).start()
+                         args=(ip, code, sources, files, self.programs_var.get(), self.send_cancel, key), daemon=True).start()
 
-    def _send_worker(self, ip, code, sources, files, programs, cancel):
+    def _send_worker(self, ip, code, sources, files, programs, cancel, key=None):
         emit = lambda kind, **d: self.q.put(("send", kind, d))
         try:
             emit("status", text=t("preparing"))
             ptxt = installed_programs_text() if programs else None
             items, total = collect_items(sources, ptxt, cancel, files)
             emit("status", text=t("found_files", n=len(items), size=human_size(total)))
-            files, skipped, secs, total = send_files(ip, code, items, total, emit, cancel)
+            files, skipped, secs, total = send_files(ip, code, items, total, emit, cancel, key)
             msg = t("sent_done", n=files, size=human_size(total), time=human_time(secs))
             if skipped:
                 msg += t("skipped_n", n=skipped)
@@ -2888,11 +3434,13 @@ class App(tk.Tk):
         except Cancelled:
             emit("error", text=t("send_cancelled"))
         except TransferError as e:
-            emit("error", text=str(e))
+            emit("error", text=str(e), details=e.details)
         except (ConnectionError, OSError) as e:
-            emit("error", text=t("conn_broken", err=short_err(e)))
+            text, more = problem(e)
+            emit("error", text=t("conn_broken", err=text), details=more)
         except Exception as e:
-            emit("error", text=t("error", err=short_err(e)))
+            text, more = problem(e)
+            emit("error", text=text, details=more)
 
     def _reset_send(self):
         self.sending = False
@@ -2944,11 +3492,12 @@ class App(tk.Tk):
         if not hosts:
             messagebox.showwarning(t("app_name"), t("warn_pick_pcs"))
             return
-        if not valid_code(code):
+        key = self._files_key()
+        if not valid_code(code) and (code or not key):
             messagebox.showwarning(t("app_name"), t("warn_group_code"))
             return
         self.settings.update(group_place=place, group_hosts=self.hosts.items())
-        if not self._locked():
+        if not self._locked() and code:
             self.settings["group_code"] = code
         save_settings(self.settings)
         for h in self.hosts.rows:
@@ -2960,9 +3509,9 @@ class App(tk.Tk):
         self.g_btn.config(text=t("btn_cancel"), style="TButton")
         self.g_find.state(["disabled"])
         threading.Thread(target=self._group_worker,
-                         args=(hosts, code, sources, files, place, self.group_cancel), daemon=True).start()
+                         args=(hosts, code, sources, files, place, self.group_cancel, key), daemon=True).start()
 
-    def _group_worker(self, hosts, code, sources, files, place, cancel):
+    def _group_worker(self, hosts, code, sources, files, place, cancel, key=None):
         emit = lambda kind, **d: self.q.put(("group", kind, d))
         try:
             emit("status", text=t("preparing"))
@@ -2972,13 +3521,14 @@ class App(tk.Tk):
                 return
             emit("status", text=t("group_sending", n=len(items), size=human_size(total)))
             start = time.time()
-            deliver(hosts, code, items, total, place,
-                    lambda h, state, **kw: emit("row", host=h, state=state, **kw), cancel)
+            deliver_class(hosts, key, code, items, total, place,
+                          lambda h, state, **kw: emit("row", host=h, state=state, **kw), cancel)
             emit("finish", seconds=time.time() - start, ok=True)
         except Cancelled:
             emit("finish", text=t("group_cancelled"), ok=False)
         except Exception as e:
-            emit("finish", text=t("error", err=short_err(e)), ok=False)
+            text, more = problem(e)
+            emit("finish", text=text, details=more, ok=False)
 
     def _group_event(self, kind, d):
         if kind == "found":
@@ -3001,7 +3551,7 @@ class App(tk.Tk):
                 self.hosts.set_status(h, t("row_done"), C["ok"])
             elif state == "error":
                 self.group_results[h] = "error"
-                self.hosts.set_status(h, t(d.get("msg") or "row_error"), C["err"])
+                self.hosts.set_status(h, t(d.get("msg") or "row_error"), C["err"], d.get("details", ""))
             errors = sum(1 for v in self.group_results.values() if v == "error")
             okn = len(self.group_results) - errors
             self.g_status.config(text=t("group_progress", ok=okn, n=len(self.group_targets))
@@ -3016,7 +3566,7 @@ class App(tk.Tk):
                 self.g_status.config(text=t("group_done", ok=okn, n=n, time=human_time(d["seconds"])),
                                      foreground=C["ok"] if okn == n else C["err"])
             else:
-                self.g_status.config(text=d["text"], foreground=C["err"])
+                self._fail(self.g_status, d["text"], d.get("details", ""))
             self.group_sending = False
             self.g_btn.state(["!disabled"])
             self.g_btn.config(text=t("btn_group_send"), style="Accent.TButton")
@@ -3035,17 +3585,22 @@ class App(tk.Tk):
         tabs = tk.Frame(win, bg=C["card"])
         tabs.pack(fill="x", padx=px(20), pady=(px(16), 0))
         tab_var = tk.StringVar(value=tab)
-        pages = {"settings": tk.Frame(win, bg=C["card"]), "about": tk.Frame(win, bg=C["card"])}
+        names = [("settings", t("tab_settings")), ("about", t("tab_about"))]
+        if classroom and not self._is_student():
+            names.insert(1, ("key", t("key_title")))
+        pages = {name: tk.Frame(win, bg=C["card"]) for name, _ in names}
 
         def switch():
             for name, page in pages.items():
                 page.pack_forget()
             pages[tab_var.get()].pack(padx=px(26), pady=(px(12), px(20)), fill="both")
-        for value, text in (("settings", t("tab_settings")), ("about", t("tab_about"))):
+        for value, text in names:
             ttk.Radiobutton(tabs, text=text, value=value, variable=tab_var, style="Tab.Toolbutton",
                             command=switch).pack(side="left", padx=(0, px(6)))
         self._settings_page(pages["settings"], win)
         self._about_page(pages["about"])
+        if "key" in pages:
+            self._key_page(pages["key"], win)
         switch()
         set_titlebar(win, self._dark())
         win.grab_set()
@@ -3172,6 +3727,78 @@ class App(tk.Tk):
 
         ttk.Button(body, text=t("save"), style="Accent.TButton", command=save).pack(anchor="e", pady=(20, 0))
 
+    def _key_page(self, body, win):
+        for text, style in (("key_hint", "Card.TLabel"), ("key_warn", "Muted.TLabel")):
+            ttk.Label(body, text=t(text), style=style, wraplength=px(420), justify="left").pack(anchor="w", pady=(0, px(10)))
+        row = tk.Frame(body, bg=C["card"])
+        row.pack(anchor="w", pady=(px(8), 0))
+        ttk.Button(row, text=t("key_save"), style="Accent.TButton",
+                   command=lambda: self._key_save(win)).pack(side="left", padx=(0, px(8)))
+        ttk.Button(row, text=t("key_load"), command=lambda: self._key_load(win)).pack(side="left")
+
+    def _key_save(self, win):
+        path = filedialog.asksaveasfilename(title=t("key_title"), parent=win, defaultextension=".pcclass",
+                                            initialfile=t("key_file") + ".pcclass",
+                                            filetypes=[(t("key_title"), "*.pcclass")])
+        if not path:
+            return
+        try:
+            self._teacher_key()  # створюється, якщо його ще немає
+            data = {"app": "pc-class-key", "v": 1,
+                    "key": (settings_path().parent / "teacher.key").read_text().strip(),
+                    "group_code": group_code(self.settings) or "", "class_hosts": self.settings.get("class_hosts", []),
+                    "class_names": self.settings.get("class_names", {})}
+            Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except (OSError, ValueError) as e:
+            messagebox.showwarning(t("app_name"), problem(e)[0], parent=win)
+            return
+        messagebox.showinfo(t("app_name"), t("key_saved"), parent=win)
+
+    def _key_load(self, win):
+        path = filedialog.askopenfilename(title=t("key_title"), parent=win,
+                                          filetypes=[(t("key_title"), "*.pcclass"), ("*", "*.*")])
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            if data["app"] != "pc-class-key":
+                raise ValueError
+            key = classroom.key_from_text(data["key"])
+        except OSError as e:
+            messagebox.showwarning(t("app_name"), problem(e)[0], parent=win)
+            return
+        except (ValueError, KeyError, TypeError, AttributeError):
+            messagebox.showwarning(t("app_name"), t("key_bad"), parent=win)
+            return
+        try:
+            old = self._files_key()
+            new = not old or classroom.public_text(old) != classroom.public_text(key)
+            if old and new and self.tiles and not messagebox.askyesno(t("app_name"), t("key_replace"), icon="warning",
+                                                                      default="no", parent=win):
+                return
+            if new:
+                classroom.replace_key(settings_path().parent, data["key"])
+        except OSError as e:
+            messagebox.showwarning(t("app_name"), problem(e)[0], parent=win)
+            return
+        hosts = {h["host"]: h for h in self.settings.get("class_hosts", []) if isinstance(h, dict) and h.get("host")}
+        for h in data.get("class_hosts") if isinstance(data.get("class_hosts"), list) else []:
+            if isinstance(h, dict) and isinstance(h.get("host"), str) and re.fullmatch(r"[\w.\-]+", h["host"]):
+                hosts[h["host"]] = {k: str(h.get(k) or "") for k in ("host", "name", "alias", "mac")}
+        names = data.get("class_names")
+        self.settings["class_hosts"] = list(hosts.values())
+        if isinstance(names, dict):
+            self.settings.setdefault("class_names", {}).update({str(k): str(v) for k, v in names.items()})
+        if valid_code(data.get("group_code")) and not self._locked():
+            self.settings["group_code"] = data["group_code"]
+        save_settings(self.settings)
+        for remote in self.remotes.values():
+            remote.close()
+        self.remotes = {}
+        messagebox.showinfo(t("app_name"), t("key_loaded"), parent=win)
+        win.destroy()
+        self._build("class")
+
     def _code_field(self, body, var, wrap=420):
         """Поле PIN-коду з підказкою, якщо лишився стандартний."""
         ttk.Entry(body, textvariable=var, width=8, font=(FONT, 14, "bold"), justify="center").pack(anchor="w")
@@ -3191,7 +3818,7 @@ class App(tk.Tk):
         outer, body = self._card(f)
         outer.pack(fill="x")
         ttk.Label(body, text=t("group_code"), style="Bold.TLabel").pack(anchor="w", pady=(0, 6))
-        code_var = tk.StringVar(value=DEFAULT_CODE if self._locked() else group_code(self.settings) or DEFAULT_CODE)
+        code_var = tk.StringVar()
         self.kit_code = code_var
         self._code_field(body, code_var, 560)
 
@@ -3241,6 +3868,9 @@ class App(tk.Tk):
             if not valid_code(code):
                 messagebox.showwarning(t("app_name"), t("code_4"), parent=self)
                 return
+            if code == DEFAULT_CODE:
+                messagebox.showwarning(t("app_name"), t("kit_own_code"), parent=self)
+                return
             place = {"kind": "std", "key": place_var.get()}
             if place_var.get() == "path":
                 path = path_var.get().strip()
@@ -3253,12 +3883,13 @@ class App(tk.Tk):
                 return
             folder = Path(os.path.normpath(parent)) / "PC Class"
             try:
-                public = classroom.public_text(self._teacher_key()) if control_var.get() else ""
+                public = classroom.public_text(self._teacher_key()) if classroom else ""
                 write_kit(folder, make_template(code, place, auto_var.get(), lock_var.get(),
-                                                public if control_var.get() else ""),
+                                                public if control_var.get() else "", public),
                           wake=control_var.get() and wake_var.get())
             except (OSError, ValueError) as e:
-                self._kit_status(t("kit_failed", err=short_err(e)), C["err"])
+                text, more = problem(e)
+                self._fail(self.kit_lbl, t("kit_failed", err=text), more)
                 return
             # той самий PIN одразу підставиться вчителю в «Розіслати групі»
             self.settings["group_code"] = code
@@ -3269,8 +3900,12 @@ class App(tk.Tk):
             self._kit_status(t("kit_download", pct=0))
 
             def work():
-                ok = fetch_kit_setup(folder, lambda pct: self.q.put(("app", "kit", {"pct": pct})))
-                self.q.put(("app", "kit", {"ok": ok, "folder": str(folder)}))
+                why = ("", "")
+                try:
+                    ok = fetch_kit_setup(folder, lambda pct: self.q.put(("app", "kit", {"pct": pct})))
+                except Exception as e:
+                    ok, why = False, problem(e, True)
+                self.q.put(("app", "kit", {"ok": ok, "why": why, "folder": str(folder)}))
             threading.Thread(target=work, daemon=True).start()
         self.kit_btn.config(command=create)
         return f
@@ -3390,8 +4025,8 @@ class App(tk.Tk):
             try:
                 info = fetch_latest_release()
                 self.q.put(("app", "update", {"info": info, "manual": manual}))
-            except Exception:
-                self.q.put(("app", "update", {"info": None, "manual": manual}))
+            except Exception as e:
+                self.q.put(("app", "update", {"info": None, "manual": manual, "why": problem(e, True)}))
         threading.Thread(target=work, daemon=True).start()
 
     def _render_banner(self):
@@ -3432,10 +4067,12 @@ class App(tk.Tk):
             if w is not None and w.winfo_exists():
                 w.config(text=text, foreground=color or (C["text"] if name == "banner_lbl" else C["muted"]))
 
-    def _do_update(self):
+    def _do_update(self, quiet=False):
+        """quiet — оновлення попросив учитель: учень не бачить вікон, а причина збою повертається вчителю."""
         info = self.update_info
         if not info or self.updating:
             return
+        self.quiet_update = quiet
         if not (can_self_update() and info.get("url")):
             webbrowser.open(info.get("page") or REPO_URL + "/releases")
             return
@@ -3454,7 +4091,7 @@ class App(tk.Tk):
                 download_file(info["url"], dest, lambda pct: self.q.put(("app", "dl", {"pct": pct})))
                 self.q.put(("app", "dl_done", {"path": str(dest)}))
             except Exception as e:
-                self.q.put(("app", "dl_error", {"err": short_err(e)}))
+                self.q.put(("app", "dl_error", {"error": e}))
         threading.Thread(target=work, daemon=True).start()
 
     def _app_event(self, kind, d):
@@ -3471,11 +4108,15 @@ class App(tk.Tk):
                 self._about_show_update()
             elif manual and getattr(self, "about_update_lbl", None) and self.about_update_lbl.winfo_exists():
                 self.about_update_btn.state(["!disabled"])
-                self.about_update_lbl.config(text=t("up_to_date") if info else t("check_failed"),
-                                             foreground=C["ok"] if info else C["err"])
+                if info:
+                    self.about_update_lbl.config(text=t("up_to_date"), foreground=C["ok"])
+                else:
+                    self._fail(self.about_update_lbl, t("check_failed", err=d["why"][0]), d["why"][1])
         elif kind == "update_now":
             self.update_info = d["info"]
-            self._do_update()
+            self._do_update(quiet=True)
+        elif kind == "tell":
+            self._tell_teacher(d["key"])
         elif kind == "tray_show":
             self._unhide()
         elif kind == "tray_quit":
@@ -3485,8 +4126,8 @@ class App(tk.Tk):
         elif kind == "kit":
             if d["ok"]:
                 self._kit_status(t("kit_done"), C["ok"])
-            else:
-                self._kit_status(t("kit_no_setup", v="2.0"), C["err"])
+            elif self.kit_lbl.winfo_exists():
+                self._fail(self.kit_lbl, " ".join(t("kit_no_setup", v="2.0", err=d["why"][0]).split()), d["why"][1])
             if self.kit_btn.winfo_exists():
                 self.kit_btn.state(["!disabled"])
             open_folder(d["folder"])
@@ -3495,16 +4136,26 @@ class App(tk.Tk):
         elif kind == "dl_done":
             self._update_status(t("installing"))
             try:
-                run_setup_detached([d["path"], "/SILENT", "/SP-", "/NOCANCEL", "/CLOSEAPPLICATIONS"])
+                run_setup_detached([d["path"], "/SP-", "/NOCANCEL", "/NORESTART", "/CLOSEAPPLICATIONS"] +
+                                   (["/VERYSILENT", "/SUPPRESSMSGBOXES"] if self.quiet_update else ["/SILENT"]))
             except OSError as e:
-                return self._app_event("dl_error", {"err": short_err(e)})
+                return self._app_event("dl_error", {"error": e})
             self.send_cancel.set()
             self.group_cancel.set()
             self._stop_server()
+            self._guard(False)
+            if self.agent:
+                self.agent.close("update")
             self.after(600, self.destroy)
         elif kind == "dl_error":
             self.updating = False
-            self._update_status(t("update_failed", err=d["err"]), C["err"])
+            text, more = problem(d["error"], True)
+            for name in ("banner_lbl", "about_update_lbl"):
+                w = getattr(self, name, None)
+                if w is not None and w.winfo_exists():
+                    self._fail(w, t("update_failed", err=text), more)
+            if self.quiet_update:
+                self._tell_teacher(errors.download_key(d["error"]))
             for name in ("banner_btn", "about_update_btn"):
                 w = getattr(self, name, None)
                 if w is not None and w.winfo_exists():
@@ -3530,7 +4181,8 @@ class App(tk.Tk):
                                ("trash", self._class_remove, "class_remove")):
             IconButton(bar, icon, cmd, tip=t(tip)).pack(side="left", padx=(0, px(6)))
         self.c_buttons = {}
-        for name, icon, cmd in (("power", "power", self._class_power), ("lock", "lock", self._class_lock),
+        for name, icon, cmd in (("power", "power", self._class_power), ("net", "globe", self._class_net),
+                                ("lock", "lock", self._class_lock),
                                 ("files", "upload", self._class_files), ("open", "link", self._class_open),
                                 ("say", "message", self._class_say), ("show", "screen", self._class_show)):
             b = ttk.Button(bar, text=t("class_" + name), image=icon_image(icon, C["btn_icon"], 16), compound="left",
@@ -3599,7 +4251,7 @@ class App(tk.Tk):
         if room < 50 or now == self.c_fitted:
             return
         self.c_fitted = now
-        order = [self.c_buttons[n] for n in ("power", "files", "open", "lock", "say", "show")]
+        order = [self.c_buttons[n] for n in ("power", "net", "files", "open", "lock", "say", "show")]
         for b in order:
             b.config(text=self.c_labels[b])
         for b in order:
@@ -3618,6 +4270,7 @@ class App(tk.Tk):
         remote = self.remotes.get(host)
         if remote:
             tile.locked, tile.showing = remote.locked, bool(remote.show)
+            tile.limited = bool(remote.net)
             tile.set_state(remote.online, "" if remote.online else "row_connecting")
             if remote.online and host in self.shots:
                 self.after_idle(lambda: tile.winfo_exists() and tile.size[0] and tile.set_image(self.shots[host]))
@@ -3635,7 +4288,7 @@ class App(tk.Tk):
         try:
             key = self._teacher_key()
         except (OSError, ValueError) as e:
-            self.c_status.config(text=t("error", err=short_err(e)), foreground=C["err"])
+            self._fail(self.c_status, *problem(e))
             return
 
         def ui(kind, h, **d):
@@ -3813,6 +4466,7 @@ class App(tk.Tk):
                 if old and fresh in self.remotes:
                     self.remotes[fresh].take_over(old)
                     self.tiles[fresh].locked, self.tiles[fresh].showing = old.locked, bool(old.show)
+                    self.tiles[fresh].limited = bool(old.net)
                 self._class_save()
                 self._class_layout()
         if new:
@@ -3895,6 +4549,10 @@ class App(tk.Tk):
         else:
             self._class_label(self.c_buttons["show"], t("class_show"), "screen")
         self._class_fit()
+        one = self.tiles[chosen[0]] if len(chosen) == 1 else None
+        if one and one.reason and one.reason not in ("row_connecting", "upd_loading", "upd_same", "row_off"):
+            self._fail(self.c_status, f"{one.title}: {one.say(one.reason)}", one.details)  # вибрали ПК — видно, що з ним
+            return
         self.c_status.config(text=t("class_selected", n=len(chosen)) if chosen else t("class_hint") if self.tiles else "",
                              foreground=C["muted"])
 
@@ -3966,6 +4624,118 @@ class App(tk.Tk):
         self._class_do("lock", on=on, **({"look": self._lock_look()} if on else {}))
         self._class_update()
 
+    # ---------- інтернет на учнівських ПК
+    def _class_net(self):
+        online = self._class_online()
+        self._class_popup("net", [
+            (t("net_limit"), self._net_dialog, online),
+            (t("net_back"), self._net_back, any(self.tiles[h].limited for h in online))])
+
+    def _net_dialog(self):
+        hosts = self._class_online()
+        if not hosts:
+            return
+        old = self.settings.get("net") or {}
+        win, body = self._dialog(t("net_title", n=len(hosts)))
+        mode = tk.StringVar(value=old.get("mode", "sites"))
+        for value in ("sites", "off"):
+            ttk.Radiobutton(body, text=t("net_" + value), value=value, variable=mode, style="Card.TRadiobutton",
+                            command=lambda: show()).pack(anchor="w", pady=(0, px(6)))
+        part = tk.Frame(body, bg=C["card"])
+        ttk.Label(part, text=t("net_list"), style="Bold.TLabel").pack(anchor="w", pady=(px(10), px(6)))
+        box = tk.Text(part, width=46, height=4, wrap="none", relief="flat", highlightthickness=1,
+                      highlightbackground=C["border"], highlightcolor=C["accent"], bg=C["field"], fg=C["text"],
+                      insertbackground=C["text"], font=(FONT, 11), padx=px(8), pady=px(6))
+        box.insert("1.0", "\n".join(old.get("sites", [])))
+        box.pack(fill="x")
+        row = tk.Frame(part, bg=C["card"])
+        row.pack(fill="x", pady=(px(8), 0))
+
+        def add(site):
+            lines = [x.strip() for x in box.get("1.0", "end").splitlines() if x.strip()]
+            if site not in lines:
+                box.delete("1.0", "end")
+                box.insert("1.0", "\n".join(lines + [site]))
+        for name, site in (("naurok", "naurok.com.ua"), ("vseosvita", "vseosvita.ua"),
+                           ("forms", "docs.google.com"), ("kahoot", "kahoot.it")):
+            ttk.Button(row, text=t("net_" + name), command=lambda site=site: add(site)).pack(side="left", padx=(0, px(6)))
+        time_box = tk.Frame(body, bg=C["card"])
+        time_box.pack(fill="x")
+        ttk.Label(time_box, text=t("net_time"), style="Bold.TLabel").pack(anchor="w", pady=(px(16), px(6)))
+        row = tk.Frame(time_box, bg=C["card"])
+        row.pack(fill="x")
+        minutes = tk.StringVar(value=str(old.get("minutes", 40)))
+        ttk.Entry(row, textvariable=minutes, width=6, justify="center").pack(side="left", padx=(0, px(10)))
+        for n in (10, 20, 30, 40, 90):
+            ttk.Button(row, text=str(n), width=3, command=lambda n=n: minutes.set(str(n))).pack(side="left", padx=(0, px(6)))
+
+        def show():
+            if mode.get() == "sites":
+                part.pack(fill="x", before=time_box)
+            else:
+                part.pack_forget()
+
+        def go():
+            sites = []
+            if mode.get() == "sites":
+                for line in re.split(r"[\s,;]+", box.get("1.0", "end").strip()):
+                    site = internet.clean_site(line) if line else None
+                    if line and not site:
+                        messagebox.showwarning(t("app_name"), t("warn_site", site=line[:60]), parent=win)
+                        return
+                    if site and site not in sites:
+                        sites.append(site)
+                if not sites:
+                    messagebox.showwarning(t("app_name"), t("warn_sites"), parent=win)
+                    return
+            text = minutes.get().strip()
+            if not (text.isdigit() and 1 <= int(text) <= internet.MAX_SECONDS // 60):
+                messagebox.showwarning(t("app_name"), t("warn_net_minutes"), parent=win)
+                return
+            self.settings["net"] = {"mode": mode.get(), "sites": sites or old.get("sites", []), "minutes": int(text)}
+            save_settings(self.settings)
+            win.destroy()
+            self._net_start(hosts, mode.get(), sites, int(text) * 60)
+        ttk.Button(body, text=t("net_go"), style="Accent.TButton", command=go).pack(anchor="e", pady=(px(18), 0))
+        show()
+        win.go = go
+        win.grab_set()
+        win.focus_set()
+        return win
+
+    def _net_start(self, hosts, mode, sites, seconds):
+        live = [h for h in hosts if h in self.remotes and h in self.tiles and self.remotes[h].online]
+        for host in live:
+            self.remotes[host].do("net", mode=mode, sites=sites, seconds=seconds)
+        self._net_tick()
+        until = time.strftime("%H:%M", time.localtime(time.time() + seconds))
+        self.c_status.config(text=t("net_done", time=until, n=len(live)), foreground=C["muted"])
+
+    def _net_back(self):
+        live = [h for h in self._class_online() if self.tiles[h].limited]
+        for host in live:
+            self.remotes[host].do("net", mode="on")
+        self._net_tick()
+        self.c_status.config(text=t("net_restored", n=len(live)), foreground=C["muted"])
+
+    def _net_tick(self):
+        """Позначає на екранах ПК з обмеженим інтернетом і знімає позначку, коли час вийшов."""
+        if self.net_job:
+            self.after_cancel(self.net_job)
+            self.net_job = None
+        left = []
+        for host, remote in self.remotes.items():
+            if remote.net and remote.net_end <= time.monotonic():
+                remote.net = None
+            if remote.net:
+                left.append(remote.net_end - time.monotonic())
+            tile = self.tiles.get(host)
+            if tile and tile.limited != bool(remote.net):
+                tile.limited = bool(remote.net)
+                tile._draw()
+        if left:
+            self.net_job = self.after(int(min(left) * 1000) + 300, self._net_tick)
+
     def _class_popup(self, button, items):
         """Меню під кнопкою. items: (текст, дія, чи доступна) або None — лінія."""
         menu = tk.Menu(self, tearoff=False, bg=C["card"], fg=C["text"], activebackground=C["soft"],
@@ -4015,6 +4785,13 @@ class App(tk.Tk):
         today_var = tk.BooleanVar(value=old.get("today", True))
         ttk.Checkbutton(body, text=t("collect_today"), variable=today_var,
                         style="Card.TCheckbutton").pack(anchor="w", pady=(px(10), 0))
+        erase_var = self.w_erase = tk.BooleanVar(value=False)  # видалення щоразу вмикають наново
+        row = tk.Frame(body, bg=C["card"])
+        row.pack(fill="x", pady=(px(10), 0))
+        ttk.Label(row, text=t("collect_after") + ":", style="Card.TLabel").pack(side="left", padx=(0, px(12)))
+        for value in (False, True):
+            ttk.Radiobutton(row, text=t("collect_erase" if value else "collect_keep"), value=value, variable=erase_var,
+                            style="Card.TRadiobutton").pack(side="left", padx=(0, px(14)))
 
         outer, body = self._card(f)
         outer.pack(fill="x", pady=(px(12), 0))
@@ -4054,10 +4831,18 @@ class App(tk.Tk):
                     messagebox.showwarning(t("app_name"), t("warn_path"), parent=self)
                     return
                 place = {"kind": "path", "path": path}
+            if erase_var.get():
+                where = path if place_var.get() == "path" else t("std_" + place_var.get())
+                text = t("ask_erase", place=where, n=len(hosts))
+                if not today_var.get():
+                    text += "\n\n" + t("ask_erase_all")
+                if not messagebox.askyesno(t("app_name"), text, icon="warning", default="no", parent=self):
+                    return
             self.settings["collect"] = {"key": place_var.get(), "path": path, "today": today_var.get(),
                                         "dest": dest_var.get()}
             save_settings(self.settings)
-            self._collect_start(hosts, place, today_var.get(), dest_var.get())
+            self._collect_start(hosts, place, today_var.get(), dest_var.get(), erase_var.get())
+            erase_var.set(False)
         self.w_btn = ttk.Button(bottom, text=t("collect_go"), style="Accent.TButton", command=go)
         self.w_btn.pack(side="right")
         self.w_btn.state(["disabled" if self.collecting else "!disabled"])
@@ -4073,20 +4858,22 @@ class App(tk.Tk):
             self.w_hosts.remove(host)
         for host, tile in self.tiles.items():
             self.w_hosts.add(host, tile.title)
-            self.w_hosts.set_status(host, t("row_online" if tile.online else "row_offline"),
+            self.w_hosts.set_status(host, tile.say("row_online" if tile.online else tile.note or "row_offline"),
                                     C["ok"] if tile.online else C["muted"])
 
     def _collect_say(self, text, color):
         self.c_status.config(text=text, foreground=color)
         self.w_status.config(text=text, foreground=color)
 
-    def _collect_start(self, hosts, place, today, dest):
+    def _collect_start(self, hosts, place, today, dest, erase=False):
         try:
             key = self._teacher_key()
             base = unique_path(Path(dest) / time.strftime("%Y-%m-%d %H-%M"))
             base.mkdir(parents=True)
         except (OSError, ValueError) as e:
-            self._collect_say(t("error", err=short_err(e)), C["err"])
+            text, more = problem(e)
+            for label in (self.c_status, self.w_status):
+                self._fail(label, text, more)
             return
         self.collecting = True
         self.w_btn.state(["disabled"])
@@ -4096,7 +4883,7 @@ class App(tk.Tk):
             name = clean_name(self.tiles[h].title)
             names[h] = name if name.casefold() not in taken else f"{name} ({h})"
             taken.add(name.casefold())
-        got, results, guard, last = [0], {}, threading.Lock(), [0.0]
+        got, results, guard, last, notes = [0], {}, threading.Lock(), [0.0], []
 
         def tell(size=0):
             with guard:
@@ -4108,11 +4895,13 @@ class App(tk.Tk):
 
         def one(host):
             try:
-                result = collect_works(host, key, place, today, base / names[host], tell, self.collect_cancel)
+                result = collect_works(host, key, place, today, base / names[host], tell, self.collect_cancel,
+                                       erase=erase)
             except classroom.ControlError as e:
                 result = str(e)
-            except Exception:
-                result = "row_offline"
+            except Exception as e:
+                result = errors.key(e)
+                notes.append(f"{names[host]}: {errors.details(e)}")
             results[host] = result
             tell()
 
@@ -4122,7 +4911,8 @@ class App(tk.Tk):
                 list(pool.map(one, hosts))
             if not any(base.iterdir()):
                 base.rmdir()
-            self.q.put(("class", "collected", {"results": results, "names": names, "folder": str(base)}))
+            self.q.put(("class", "collected", {"results": results, "names": names, "folder": str(base),
+                                                   "erase": erase, "details": "\n".join(notes)}))
         threading.Thread(target=work, daemon=True).start()
 
     def _collected(self, d):
@@ -4130,13 +4920,21 @@ class App(tk.Tk):
         self.w_btn.state(["!disabled"])
         good = {h: r for h, r in d["results"].items() if isinstance(r, tuple)}
         saved, bad = sum(r[0] for r in good.values()), sum(r[1] for r in good.values())
-        empty = [d["names"][h] for h, r in good.items() if r == (0, 0)]
+        empty = [d["names"][h] for h, r in good.items() if r[:2] == (0, 0)]
         failed = [f"{d['names'][h]}: {t(r)}" for h, r in d["results"].items() if h not in good]
         parts = [t("collect_done", files=saved, n=sum(r[0] > 0 for r in good.values()))]
         parts += [t("collect_empty", names=", ".join(empty))] if empty else []
         parts += [t("collect_bad", n=bad)] if bad else []
-        parts += ["; ".join(failed)] if failed else []
-        self._collect_say(" ".join(parts), C["err"] if bad or failed else C["ok"])
+        kept = sum(r[2] for r in good.values())
+        if d.get("erase") and saved > kept:
+            parts.append(t("collect_erased"))
+        parts += [t("collect_kept", n=kept)] if kept else []
+        parts += failed
+        if bad or failed or kept:
+            for label in (self.c_status, self.w_status):
+                self._fail(label, " ".join(parts), d.get("details", ""))
+        else:
+            self._collect_say(" ".join(parts), C["ok"])
         if saved:
             open_folder(d["folder"])
 
@@ -4474,8 +5272,13 @@ class App(tk.Tk):
                 tile.mac = ""
             tile.mac = d.get("mac") or tile.mac
             self._class_named(tile, d.get("name", ""))
-            tile.set_state(d["online"], "" if d["online"] else d.get("error", "row_offline"))
+            tile.set_state(d["online"], "" if d["online"] else d.get("error", "row_offline"),
+                           details=d.get("details", ""), at=d.get("at", ""))
             self._collect_sync()
+            if tile.selected:
+                self._class_update()
+            if d.get("error") in ("row_lost", "row_killed"):
+                self._fail(self.c_status, f"{tile.title}: {tile.say(d['error'])}", d.get("details", ""))
             if d["online"]:
                 self._class_save()
             else:
@@ -4491,9 +5294,15 @@ class App(tk.Tk):
                 self.full_view["image"] = d["image"]
                 self._class_full_draw()
         elif kind == "shot":
-            tile.set_note(d["error"])
+            tile.set_note(d["error"], d.get("details", ""))
+        elif kind == "note":
+            tile.set_about(d["note"], d.get("at", ""))
+            if d["note"] == "note_closed":
+                self._fail(self.c_status, f"{tile.title}: {tile.say(tile.about)}")
         elif kind == "result":
             job = d["job"]
+            if not d.get("error") and tile.problem:
+                tile.set_problem("")
             if job["cmd"] == "apps":
                 dlg = self.open_dlg
                 if dlg and dlg["win"].winfo_exists() and dlg["host"] == host:
@@ -4501,16 +5310,42 @@ class App(tk.Tk):
                     dlg["fill"]()
             elif d.get("error") and job["cmd"] != "wake":  # пакет надсилає й сам учитель
                 error = d["error"]
-                if job["cmd"] in ("show", "say", "timer", "close") and error == "err_command":
+                if job["cmd"] in ("show", "say", "timer", "close", "net") and error == "err_command":
                     error = "err_old"  # на учнівському ПК стара версія
                 if job["cmd"] == "show":
                     tile.showing = False
                     tile._draw()
                     self._show_count()
-                self.c_status.config(text=f"{tile.title}: {t(error)}", foreground=C["err"])
+                if job["cmd"] == "net" and host in self.remotes:
+                    self.remotes[host].net = None
+                    self._net_tick()
+                more = (d.get("reply") or {}).get("details", "")
+                if tile.online:
+                    tile.set_problem(error, more)
+                self._fail(self.c_status, f"{tile.title}: {t(error)}", more)
 
     # ---------- режим «Кабінет»: учнівський ПК
+    def _guard(self, on):
+        """Сторож повертає програму, якщо її закрили через Диспетчер завдань. Потрібен лише на керованому ПК."""
+        if on and not self.watchdog and (can_self_update() or os.environ.get("PCCLASS_WATCH")):
+            self.watchdog = watchdog.Watchdog(settings_path().parent)
+            self.watchdog.start()
+        elif not on and self.watchdog:
+            self.watchdog.stop()
+            self.watchdog = None
+
+    def _tell_teacher(self, key):
+        """Коротка причина або стан, який учитель побачить на екрані цього ПК у «Кабінеті»."""
+        self.agent_note, self.agent_note_at = key, ""
+        if self.agent:
+            self.agent.note, self.agent.note_at = key, ""
+        if key == "upd_same":
+            self.after(60000, lambda: self.agent_note == key and self._tell_teacher(""))
+
     def _start_agent(self):
+        if self.agent_job:
+            self.after_cancel(self.agent_job)
+            self.agent_job = None
         if self.agent:
             self.agent.close()
             self.agent = None
@@ -4519,41 +5354,80 @@ class App(tk.Tk):
                 self._agent_event(kind, {"on": False})
         public = classroom.load_public(self.settings.get("teacher_pub")) if classroom else None
         if not (public and self.settings.get("control")):
-            return
-        agent = classroom.Agent(public, lambda kind, **d: self.q.put(("agent", kind, d)), place=resolve_place)
+            return self._guard(False)
+        agent = classroom.Agent(public, lambda kind, **d: self.q.put(("agent", kind, d)), place=resolve_place,
+                                folder=settings_path().parent, version=APP_VERSION)
+        agent.note, agent.note_at = self.agent_note, self.agent_note_at
         try:
             agent.start()
-            self.agent = agent
-        except OSError:  # порт зайнятий: програма вже працює в іншому вікні
-            pass
+            self.agent, self.agent_warned = agent, False
+            self._guard(True)
+            if self.agent_note == "note_closed":
+                self.after(10 * 60000, lambda: self.agent_note == "note_closed" and self._tell_teacher(""))
+        except OSError:  # порт зайнятий: програма працює в іншому вікні чи обліковому записі. Він може звільнитися
+            if not self.agent_warned:
+                self.agent_warned = True
+                self._log(t("why_port"))
+            self.agent_job = self.after(5000, self._start_agent)
 
     def _remote_update(self):
         """Учитель попросив оновитися. Адресу інсталятора програма бере лише зі сторінки випусків."""
-        if self.updating or (self.server and self.server.busy) or self.sending or self.group_sending:
+        if self.updating:
             return
+        if (self.server and self.server.busy) or self.sending or self.group_sending:
+            return self._tell_teacher("upd_busy")
+        self._tell_teacher("upd_loading")
+        tell = lambda key: self.q.put(("app", "tell", {"key": key}))
 
         def work():
             try:
                 info = fetch_latest_release()
-            except Exception:
-                return
-            if info["url"] and info["version"] > parse_version(APP_VERSION) and can_self_update():
+            except Exception as e:
+                return tell(errors.download_key(e))
+            if info["version"] <= parse_version(APP_VERSION):
+                tell("upd_same")
+            elif info["url"] and can_self_update():
                 self.q.put(("app", "update_now", {"info": info}))
+            else:
+                tell("why_github" if can_self_update() else "")
         threading.Thread(target=work, daemon=True).start()
 
     def _watch_notice(self, on):
         """Коротко каже учневі, що вчитель бачить екран; далі про це нагадує значок біля годинника."""
         self.watched = on
-        if self.tray:
-            self.tray.title(t("watching") if on else t("app_name"))
+        self._tray_title()
         if on and time.monotonic() - self.notice_time > NOTICE_EVERY:
             self.notice_time = time.monotonic()
             win = self.watch_win = self._watch_window()
             win.after(NOTICE_SHOW * 1000, win.destroy)
 
+    def _tray_title(self):
+        if self.tray:
+            self.tray.title(self.net_text or t("watching" if self.watched else "app_name"))
+
+    def _net_notice(self, d):
+        """Каже учневі, що інтернет обмежено і до котрої години. Далі про це нагадує значок біля годинника."""
+        internet.limited = d["on"]
+        restore_at_logon(d["on"])
+        until = time.strftime("%H:%M", time.localtime(time.time() + d.get("seconds", 0)))
+        text = t("net_note_sites" if d.get("sites") else "net_note_off", time=until) if d["on"] else t("net_note_on")
+        self.net_text = text if d["on"] else ""
+        self._tray_title()
+        if self.net_win:
+            self.net_win.destroy()
+        win = self.net_win = self._watch_window(text)
+
+        def close():
+            win.destroy()
+            if self.net_win is win:
+                self.net_win = None
+        win.after(NOTICE_SHOW * 1000, close)
+
     def _agent_event(self, kind, d):
         if kind == "update":
             return self._remote_update()
+        if kind == "net":
+            return self._net_notice(d)
         if kind == "watch":
             return self._watch_notice(d["on"])
         if kind == "say":
@@ -4575,12 +5449,12 @@ class App(tk.Tk):
             self.lock_look = look
             self.lock_win = self._lock_window(look)
 
-    def _watch_window(self):
-        """Позначка для учня: вчитель зараз бачить екран."""
+    def _watch_window(self, text=None):
+        """Позначка для учня в кутку екрана: вчитель бачить екран або обмежив інтернет."""
         win = tk.Toplevel(self)
         win.overrideredirect(True)
         win.attributes("-topmost", True)
-        tk.Label(win, text="●  " + t("watching"), bg="#1b1b1b", fg="#ffffff", font=(FONT, 9),
+        tk.Label(win, text="●  " + (text or t("watching")), bg="#1b1b1b", fg="#ffffff", font=(FONT, 9),
                  padx=px(12), pady=px(6)).pack()
         win.update_idletasks()
         up = self.timer_win.winfo_height() + px(8) if self.timer_win else 0  # не закривати таймер
@@ -4819,18 +5693,25 @@ class App(tk.Tk):
             return
         emit = lambda kind, **d: self.q.put(("recv", kind, d))
         self.server = ReceiverServer(emit, lambda: self.recv_dest, lambda: self.recv_spread,
-                                     code=group_code(self.settings))
+                                     code=group_code(self.settings), public=self._teacher_public())
         try:
             self.server.start()
         except OSError:
             self.server = None
             self.code_lbl.config(text="— — — —")
-            self.recv_status.config(text=t("port_busy"), foreground=C["err"])
+            self._fail(self.recv_status, t("port_busy"))
             self.after(2000, lambda: self.current == "recv" and self._start_server())  # порт може звільнитися
             return
         self.code_lbl.config(text="  ".join("••••" if self._locked() else self.server.code))
         self.me_lbl.config(text=f"{socket.gethostname()}   ·   {local_ip()}")
         self.recv_status.config(text=t("waiting"), foreground=C["muted"])
+
+    def _teacher_public(self):
+        for name in ("teacher_pub", "files_pub"):
+            public = classroom.load_public(self.settings.get(name)) if classroom else None
+            if public:
+                return public
+        return None
 
     def _stop_server(self):
         if self.server:
@@ -4885,6 +5766,20 @@ class App(tk.Tk):
                     pass
         except queue.Empty:
             pass
+        if self.watchdog and time.monotonic() - self.watchdog_time > 2:
+            self.watchdog_time = time.monotonic()
+            self.watchdog.check()
+        if self.watchdog and watchdog.ending():  # Windows вимикається: це не учень закрив програму
+            self._guard(False)
+            if self.agent:
+                self.agent.close("off")
+                self.agent = None
+        if unsaved:
+            e = unsaved.pop()
+            unsaved.clear()
+            if not self.save_warned and self._visible():
+                self.save_warned = True
+                messagebox.showwarning(t("app_name"), t("not_saved", err=problem(e)[0]), parent=self)
         if self.tray and self.tray.asked():
             self._unhide()
         self.after(80, self._poll)
@@ -4923,7 +5818,7 @@ class App(tk.Tk):
                 self.send_status.config(text=d["text"], foreground=C["ok"])
                 self._reset_send()
             elif kind == "error":
-                self.send_status.config(text=d["text"], foreground=C["err"])
+                self._fail(self.send_status, d["text"], d.get("details", ""))
                 self._reset_send()
         else:
             if kind == "start":
@@ -4949,10 +5844,23 @@ class App(tk.Tk):
             elif kind == "status":
                 self.recv_status.config(text=d["text"])
             elif kind == "error":
-                self.recv_status.config(text=d["text"], foreground=C["err"])
+                self._fail(self.recv_status, d["text"], d.get("details", ""))
+
+
+def restore_internet():
+    """Програму закрили або ПК вимкнули під час обмеження інтернету: повернути його."""
+    try:
+        internet.restore_if_dead(settings_path().parent)
+    except OSError:
+        pass
 
 
 def main():
+    if "--watch" in sys.argv[1:]:
+        return watchdog.watch(settings_path().parent, int(sys.argv[sys.argv.index("--watch") + 1]))
+    restore_internet()
+    if "--restore-internet" in sys.argv[1:]:
+        return
     if sys.platform == "win32":
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -4964,7 +5872,12 @@ def main():
         receive = receive or bool(load_settings().get("autostart"))
     elif not receive and wake_running():
         return
-    App(start="recv" if receive else None, minimized=receive).mainloop()
+    # інсталятор не зміг замінити програму й запустив попередню версію: учитель побачить причину
+    note = "why_update" if "--update-failed" in sys.argv[1:] else ""
+    at = ""
+    if "--restarted" in sys.argv[1:-1]:
+        note, at = "note_closed", sys.argv[sys.argv.index("--restarted") + 1][:5]
+    App(start="recv" if receive else None, minimized=receive, note=note, at=at).mainloop()
 
 
 if __name__ == "__main__":

@@ -93,7 +93,7 @@ Windows 7 needs Service Pack 1 and update KB2533623 (or the later KB3063858). If
 
 ### Running without installing
 
-Requires [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked. Without extra packages only file transfer works:
+Requires [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked. File transfer needs `cryptography`; Classroom also needs `pillow`:
 
 ```
 pip install sv-ttk pillow cryptography pystray
@@ -131,7 +131,9 @@ The settings file contains the PIN, so do not leave the drive with students. Set
    - add the folder or files;
    - choose where to put them on each PC: Desktop, Documents or another folder such as `C:\Lesson`;
    - click search to find the PCs, or add IPs or a range;
-   - enter the group code and click **Send**.
+   - click **Send**. PCs with your template need no PIN; for the others enter the group code.
+
+With a PIN, files are accepted only in the receiving folder, Desktop and Documents. Only a teacher with the key can send to other folders such as `C:\Lesson`.
 3. Each row shows the status of its PC: percentage, "done" or the error.
 
 How it works: the laptop sends the data to the first PC only. That PC splits the remaining list in two and forwards the files to two more PCs, and so on. Your Wi-Fi carries the data once, and the rest travels at wired LAN speed. If a PC is off or has a different code, it is marked with an error and the others still receive the files.
@@ -147,6 +149,7 @@ The app opens on **Classroom**: the screens of all PCs and simple commands. PCs 
 - **Lock**: the screen is covered by a random dozing pixel monster, your own text or a plain colour (chosen in the settings)
 - **My screen**: the selected PCs see your screen, either full screen (students only watch) or in a window (they can follow along). The app asks every time until you tick “Don't ask again”
 - **Message**: a short text in the middle of the screen and a countdown timer in the corner that ends with “Time is up”
+- **Internet**: turn it off for a set time or leave only allowed sites, for example during a test. It comes back by itself when the time is up. The limit works for browsers and programs that use the Windows proxy; a VPN in the browser may get around it
 - **Power**: [turn on](#turning-pcs-on-over-the-network), restart, shut down, close all apps or update PC Class. When apps are closed, those with unsaved work ask the student whether to save it
 - **Rename**: right-click a screen. Only the teacher sees the name; the Windows name of the PC does not change
 - **Swap places**: drag one screen onto another
@@ -159,7 +162,7 @@ To make PCs appear here, install a [template](#classroom-template) with **Files 
 2. Choose where to take the files from: Desktop, Documents or another folder. “Only today's files” keeps those created or changed today by the student PC's clock.
 3. Click **Collect**. You get a folder named with the date and time, with a separate folder for each PC inside.
 
-The files stay on the student PCs. Shortcuts and system files are not copied. The transfer is encrypted.
+By default the files stay on the student PCs. With “Move to Recycle Bin” the app removes only those you already have a copy of. Shortcuts and system files are not copied. The transfer is encrypted.
 
 ### Turning PCs on over the network
 
@@ -197,10 +200,10 @@ Good to know:
 ### Privacy and security
 
 - When the teacher starts watching, the student sees "The teacher can see this screen" for a few seconds (at most once every 45 minutes). After that the tooltip of the icon near the clock says so. Let students and parents know that the classroom uses such a program.
-- Only the PC where the template was created can control the others: the teacher's key is stored in `%APPDATA%\PcTransfer\teacher.key` and is never copied to the USB drive. Do not share this file. If it is lost, create a new template and install it on all PCs.
-- Screens, commands and collected work are encrypted. Files you send out are transferred without encryption.
+- Only a laptop that has the teacher's key can control the PCs. The key is never copied to the template drive. To work from a second laptop or together with another teacher, open **Settings → Teacher's key → Save to a file**, then **Load from a file** on the other laptop. The key file is not encrypted and gives full control of the class, so keep it away from students. If it gets into the wrong hands, delete `teacher.key` in `%APPDATA%\PcTransfer`, make a new template (it gets a new key) and install it on all PCs.
+- Screens, commands and all files are encrypted. The PIN is never sent over the network, and after 5 wrong tries the PC pauses: a minute at first, longer each time.
 - The teacher can copy files from PCs where control is allowed. Let students know.
-- A student cannot quit the app without the PIN but can end it in Task Manager. The PC then goes offline in Classroom.
+- A student cannot quit the app without the PIN but can end it in Task Manager. It then starts again in a few seconds, and the PC's screen in Classroom shows when it was closed. If both the app and its second process are ended, the PC goes offline marked “The connection was suddenly lost”.
 - Locking helps get attention but is not a security barrier: Ctrl+Alt+Del works. If the connection to the laptop is lost, the screen unlocks by itself in about 10–40 seconds. Sharing your screen stops by itself too.
 
 ## Settings
@@ -284,13 +287,12 @@ Some antivirus programs are suspicious of executables built with PyInstaller: [w
 
 ## Technical details
 
-- File transfer: TCP, port `50505`
+- File transfer: TCP, port `50505`, teacher's key (Ed25519) or PIN (CPace over X25519), then ChaCha20-Poly1305. Versions before 2.3.2 cannot exchange files with it: update all PCs together
 - Discovery: UDP broadcast, port `50506`
 - Turning PCs on: UDP, port `9`, magic packet
 - Screens and commands: TCP and UDP, port `50507`, Ed25519 + X25519 + ChaCha20-Poly1305
-- Files are not encrypted, so use the app only on your own trusted network
 - Service files `desktop.ini` and `Thumbs.db` are not transferred
-- Python: `pc_class.py` (the app), `classroom.py` (screens and commands) and `monster.py` (monsters)
+- Python: `pc_class.py` (the app), `classroom.py` (screens and commands), `secure.py` (file protection), `internet.py` (internet limits), `watchdog.py` (restart after a forced close), `errors.py` (error explanations) and `monster.py` (monsters)
 
 ## Repository files
 
@@ -298,6 +300,10 @@ Some antivirus programs are suspicious of executables built with PyInstaller: [w
 |---|---|
 | `pc_class.py` | The app |
 | `classroom.py` | Screens and commands, encryption |
+| `secure.py` | File protection: PIN, teacher's key, encryption |
+| `internet.py` | Internet limits |
+| `watchdog.py` | Brings the app back after a forced close |
+| `errors.py` | Plain-language errors |
 | `monster.py` | Dozing pixel monsters for locked screens |
 | `app.ico` | App and installer icon |
 | `installer.iss` | Inno Setup installer script |
